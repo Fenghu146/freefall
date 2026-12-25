@@ -63,9 +63,7 @@ public enum DiagnosticReport {
     }
 
     /// What the user is told before copying.
-    public static let contents = "Copies the app and macOS versions, mode, model name, which permissions are on, "
-        + "whether a key is saved, the last task's state, and error lines from the brain logs, for a GitHub issue. "
-        + "No keys, no request text and nothing seen on screen."
+    public static let contents = L("Copies the app and macOS versions, mode, model name, which permissions are on, whether a key is saved, the last task's state, and error lines from the brain logs, for a GitHub issue. No keys, no request text and nothing seen on screen.")
 
     /// Lines kept from each log, newest last.
     public static let logLines = 200

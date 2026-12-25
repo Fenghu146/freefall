@@ -84,15 +84,15 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     public var words: String {
         let mods = modifiers.sorted().map { m -> String in
             switch m {
-            case .control: return "Control"
-            case .option: return "Option"
-            case .shift: return "Shift"
-            case .cmd: return "Command"
+            case .control: return L("Control")
+            case .option: return L("Option")
+            case .shift: return L("Shift")
+            case .cmd: return L("Command")
             }
         }
         let parts = mods + [Self.keyName(keyCode)]
         if parts.count == 1 { return parts[0] }
-        return parts.dropLast().joined(separator: ", ") + " and " + parts.last!
+        return parts.dropLast().joined(separator: L(", ")) + L(" and ") + parts.last!
     }
 
     static let named: [UInt16: String] = [
@@ -105,11 +105,11 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     ]
 
     public static func keyName(_ code: UInt16) -> String {
-        if let n = named[code] { return n }
+        if let n = named[code] { return L(n) }
         if let k = Keys.codes.first(where: { $0.value == code && $0.key.count == 1 && $0.key != "+" })?.key {
             return k.uppercased()
         }
-        return "Key \(code)"
+        return L("Key %lld", Int(code))
     }
 
     public static let escapeKeyCode: UInt16 = Keys.escapeKeyCode
@@ -170,12 +170,12 @@ public enum SystemShortcuts {
 
     /// Shown in the popover on the launch where a saved ⌃Space was changed.
     public static func movedNote(from old: Shortcut = Shortcut.defaultTalk, to new: Shortcut = fallbackTalk) -> String {
-        "Your talk shortcut is now \(new.display). macOS uses \(old.display) to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts."
+        L("Your talk shortcut is now %@. macOS uses %@ to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts.", new.display, old.display)
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.
     public static func note(_ s: Shortcut) -> String {
-        "\(s.display) also switches the keyboard input source on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
+        L("%@ also switches the keyboard input source on this Mac. Pick another shortcut, for example %@.", s.display, fallbackTalk.display)
     }
 }
 
@@ -272,17 +272,17 @@ public enum ShortcutRules {
     /// Nil when `s` is fine. `other` is the other Freefall shortcut (talk vs stop).
     public static func conflict(_ s: Shortcut, other: Shortcut? = nil) -> Conflict? {
         if s.keyCode == Shortcut.escapeKeyCode {
-            return Conflict(message: "Esc is kept for stopping: Esc twice always stops everything.", blocking: true)
+            return Conflict(message: L("Esc is kept for stopping: Esc twice always stops everything."), blocking: true)
         }
         if let other, other == s {
-            return Conflict(message: "Talk and stop need different shortcuts.", blocking: true)
+            return Conflict(message: L("Talk and stop need different shortcuts."), blocking: true)
         }
         let strong = s.modifiers.subtracting([.shift])
         if strong.isEmpty && !s.isFunctionKey {
-            return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
+            return Conflict(message: L("Add ⌃, ⌥ or ⌘ so normal typing never triggers it."), blocking: true)
         }
         if let k = table[s] {
-            return Conflict(message: "\(s.display) is used by macOS for \(k.name).", blocking: k.blocking)
+            return Conflict(message: L("%@ is used by macOS for %@.", s.display, L(k.name)), blocking: k.blocking)
         }
         return nil
     }
@@ -295,7 +295,7 @@ public enum ShortcutRules {
     /// The same rules against every other Freefall shortcut (talk, stop, open).
     public static func conflict(_ s: Shortcut, others: [Shortcut]) -> Conflict? {
         if s.keyCode != Shortcut.escapeKeyCode, others.contains(s) {
-            return Conflict(message: "\(s.display) is already a Freefall shortcut. Each one needs its own keys.", blocking: true)
+            return Conflict(message: L("%@ is already a Freefall shortcut. Each one needs its own keys.", s.display), blocking: true)
         }
         return conflict(s, other: nil)
     }

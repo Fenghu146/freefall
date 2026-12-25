@@ -82,12 +82,12 @@ struct PopoverView: View {
 
     var statusText: (String, Color) {
         switch state.status {
-        case .off: return ("Not connected", P.ink3)
-        case .connecting: return ("Connecting", P.hold)
-        case .unreachable: return ("Not reachable", P.cutaway)
+        case .off: return (L("Not connected"), P.ink3)
+        case .connecting: return (L("Connecting"), P.hold)
+        case .unreachable: return (L("Not reachable"), P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
-            return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
+            return s == .idle ? (L("Ready"), P.landed) : (s.word, s.dot)
         }
     }
 
@@ -172,8 +172,8 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .accessibilityLabel(state.listening ? L("Stop listening") : L("Talk"))
+            .help(L("Talk: hold %@", state.companion.talk.display))
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -197,10 +197,10 @@ struct PopoverView: View {
             Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+                .help(L("Instant commands need no model: %@", Freefall.instantExamples.joined(separator: ", ")))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+        .accessibilityLabel(L("Talk shortcut: hold %@, from any app", state.companion.talk.words))
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the
@@ -241,14 +241,14 @@ struct PopoverView: View {
                     Text(error).font(T.caption).foregroundStyle(P.cutaway)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 } else {
-                    Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                    Text(state.live ? (state.liveDetail ?? L("Listening and watching")) : L("Talk while it watches and acts"))
                         .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
                 }
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
+                .accessibilityLabel(L("Live mode"))
         }
     }
 
@@ -257,7 +257,7 @@ struct PopoverView: View {
             liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
+                 ? L("The Demo model always runs as a dry run (or Guide): it plans and clicks nothing.")
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }
@@ -274,7 +274,7 @@ struct PopoverView: View {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
                     Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())
-                        .help("Types the answer into the field you were in, through the safety checks, in the current mode.")
+                        .help(L("Types the answer into the field you were in, through the safety checks, in the current mode."))
                 } else {
                     Button("Copy a report") { state.copyReport() }.buttonStyle(SecondaryButton())
                         .help(DiagnosticReport.contents)
@@ -306,7 +306,7 @@ struct PopoverView: View {
                             .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Stop task")
+                        .accessibilityLabel(L("Stop task"))
                     }
                     .padding(.bottom, 8)
                     ZStack(alignment: .topLeading) {
@@ -333,14 +333,14 @@ struct PopoverView: View {
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
             if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
+                Text(L("in %lld s", state.countdown)).font(T.mono).foregroundStyle(P.hold)
             } else if s.totalMs > 0 {
-                Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                Text(L("%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }
         }
         .frame(height: 24)
         .accessibilityElement(children: .combine)
-        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
+        .accessibilityValue(L("%@, %.1f seconds", L(s.status.rawValue), s.totalMs / 1000))
     }
 
     var recent: some View {
@@ -376,8 +376,8 @@ struct PopoverView: View {
 
     func ago(_ d: Date) -> String {
         let s = Date().timeIntervalSince(d)
-        if s < 3600 { return "\(max(1, Int(s / 60))) m" }
-        if s < 86400 { return "\(Int(s / 3600)) h" }
+        if s < 3600 { return L("%lld m", max(1, Int(s / 60))) }
+        if s < 86400 { return L("%lld h", Int(s / 3600)) }
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)

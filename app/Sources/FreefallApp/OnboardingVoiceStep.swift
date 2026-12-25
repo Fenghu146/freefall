@@ -17,14 +17,14 @@ extension OnboardingView {
                 if state.companion.talk == .defaultTalk {
                     OBKeycap(text: "⌃ control")
                     Text("+").font(.title3).foregroundStyle(OB.ink2)
-                    OBKeycap(text: "space")
+                    OBKeycap(text: L("space"))
                 } else {
                     OBKeycap(text: state.companion.talk.display)
                 }
                 Text("to talk, in any app.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
             }
             .accessibilityElement(children: .ignore)
-            .obLabel("Hold \(state.companion.talk.words) to talk, in any app. Change it in Settings > Shortcuts.")
+            .obLabel(L("Hold %@ to talk, in any app. Change it in Settings > Shortcuts.", state.companion.talk.words))
 
             speechModelList
 
@@ -50,9 +50,9 @@ extension OnboardingView {
     }
 
     var voiceNote: String {
-        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if state.voiceEngine == .system { return L("Spoken on this Mac. Nothing leaves it.") }
         return state.keyIsSaved("OPENAI_API_KEY")
-            ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
+            ? L("Each reply's text goes to OpenAI.") : L("Needs an OpenAI key. Until then it speaks on this Mac.")
     }
 
     // MARK: Speech to text
@@ -84,8 +84,8 @@ extension OnboardingView {
 
     var speechNote: String {
         state.speechModel.isEmpty
-            ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
-            : "Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model."
+            ? L("Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice.")
+            : L("Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model.")
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
@@ -99,12 +99,12 @@ extension OnboardingView {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(m.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    Text(m.isDefault ? "Recommended · \(m.size)" : m.size).font(.callout).foregroundStyle(OB.ink2)
+                    Text(m.isDefault ? L("Recommended · %@", m.size) : m.size).font(.callout).foregroundStyle(OB.ink2)
                 }
                 if case .downloading(let p) = s {
                     HStack(spacing: 8) {
                         OBProgressBar(value: p).frame(width: 180)
-                        Text("Downloading \(Int(p * 100))%").font(.callout.monospacedDigit()).foregroundStyle(OB.ink2)
+                        Text(L("Downloading %lld%%", Int(p * 100))).font(.callout.monospacedDigit()).foregroundStyle(OB.ink2)
                     }
                 } else if case .failed(let why) = s {
                     Text(why).font(.callout).foregroundStyle(OB.ink).fixedSize(horizontal: false, vertical: true)
@@ -125,21 +125,21 @@ extension OnboardingView {
         case .checking, .unavailable:
             if speech.available && !speech.needsRuntime && !isStatic { ProgressView().controlSize(.small) }
         case .missing, .failed:
-            Button(s == .missing ? "Download" : "Try again") { download(m) }
+            Button(s == .missing ? L("Download") : L("Try again")) { download(m) }
                 .buttonStyle(OBSecondaryButton())
                 .disabled(speech.working != nil || speech.needsRuntime || !speech.available)
-                .obControl("Download \(m.name)", hint: "Downloads \(m.size) once from Hugging Face, checks every file, then keeps your voice on this Mac")
+                .obControl(L("Download %@", m.name), hint: L("Downloads %@ once from Hugging Face, checks every file, then keeps your voice on this Mac", m.size))
         case .downloading:
             Button("Cancel") { speech.cancel() }
                 .buttonStyle(OBSecondaryButton())
-                .obControl("Cancel download", hint: "Stops the \(m.name) download. Nothing half-downloaded is kept.")
+                .obControl("Cancel download", hint: L("Stops the %@ download. Nothing half-downloaded is kept.", m.name))
         case .ready:
             if inUse {
-                OBStatusTag(on: true, onText: "In use").obLabel("\(m.name): in use")
+                OBStatusTag(on: true, onText: "In use").obLabel(L("%@: in use", m.name))
             } else {
                 Button("Use") { state.speechModel = m.id }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use \(m.name)", hint: "Already on this Mac. Turns your speech into text here.")
+                    .obControl(L("Use %@", m.name), hint: L("Already on this Mac. Turns your speech into text here."))
             }
         }
     }
@@ -185,7 +185,7 @@ struct OBProgressBar: View {
         }
         .frame(height: 6)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Download progress")
-        .accessibilityValue("\(Int(value * 100)) percent")
+        .accessibilityLabel(L("Download progress"))
+        .accessibilityValue(L("%lld percent", Int(value * 100)))
     }
 }

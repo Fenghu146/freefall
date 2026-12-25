@@ -21,29 +21,27 @@ public enum ControlPermission {
 
     /// The name System Settings shows for it on macOS `v`.
     public static func name(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
-        movesToOverride(v) ? overrideName : "Accessibility"
+        movesToOverride(v) ? L(overrideName) : L("Accessibility")
     }
 
     /// The page under Privacy & Security that holds the switch on macOS `v`:
     /// Device Control and Data Access on 27.0 to 27.2, its name otherwise.
     public static func page(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
-        opensDeviceControl(v) ? deviceControlName : name(v)
+        opensDeviceControl(v) ? L(deviceControlName) : name(v)
     }
 
     /// One line under the permission row, nil where the link opens the page its name says.
     public static func note(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String? {
         if opensDeviceControl(v) {
-            return "On this macOS, System Settings shows this permission under \(deviceControlName). Turn on Freefall there."
+            return L("On this macOS, System Settings shows this permission under %@. Turn on Freefall there.", L(deviceControlName))
         }
         guard movesToOverride(v) else { return nil }
-        return "On this macOS, Accessibility for apps like Freefall is called \(overrideName). "
-            + "You can choose only the apps Freefall may control (Ask First or At Any Time) "
-            + "instead of Bypass System Protections."
+        return L("On this macOS, Accessibility for apps like Freefall is called %@. You can choose only the apps Freefall may control (Ask First or At Any Time) instead of Bypass System Protections.", name(v))
     }
 
     /// The VoiceOver hint of the button that opens System Settings for it.
     public static func settingsHint(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
-        let page = opensDeviceControl(v) ? deviceControlName : "Privacy & Security > \(name(v))"
-        return "Opens \(page). Turn on Freefall there."
+        let page = opensDeviceControl(v) ? L(deviceControlName) : L("Privacy & Security > %@", name(v))
+        return L("Opens %@. Turn on Freefall there.", page)
     }
 }

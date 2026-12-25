@@ -1,0 +1,6 @@
+"Freefall looks at your screen so it can see what you ask about and check its own work." = "Freefall 会查看你的屏幕，以便了解你询问的内容并核对它自己的工作。";
+"Freefall listens while you hold the talk key so you can ask for things with your voice." = "按住说话键时，Freefall 会收听你的声音，让你可以用语音提出请求。";
+"When your speech setting cannot transcribe a push to talk, Freefall uses Apple's speech recognition on this Mac. Nothing is sent for it." = "当你的语音设置无法转写按住说话的语音时，Freefall 会在这台 Mac 上使用 Apple 的语音识别。不会为此发送任何数据。";
+"Freefall uses Apple Events to control apps on your Mac when you ask it to." = "当你要求时，Freefall 会使用 Apple 事件来控制这台 Mac 上的应用。";
+"Freefall uses Accessibility to press buttons and type in apps for you, and to stop the moment you touch the mouse or keyboard." = "Freefall 会使用辅助功能替你在应用中按下按钮和输入文字，并在你触碰鼠标或键盘时立即停止。";
+"MIT License" = "MIT 许可证";

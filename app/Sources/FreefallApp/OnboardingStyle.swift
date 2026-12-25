@@ -1,5 +1,6 @@
 import AppKit
 import FreefallClient
+import FreefallCore
 import SwiftUI
 
 /// Onboarding look: big type, few colours, every text pair at least WCAG AA
@@ -103,15 +104,17 @@ extension View {
     /// A control: label and hint for VoiceOver (and the onboarding accessibility test).
     @MainActor
     func obControl(_ label: String, hint: String, value: String? = nil) -> some View {
-        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: label, hint: hint, control: true)) }
-        return accessibilityLabel(label).accessibilityHint(hint).accessibilityValue(value ?? "")
+        let l = L(label), h = L(hint), v = value.map { L($0) } ?? ""
+        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: l, hint: h, control: true)) }
+        return accessibilityLabel(l).accessibilityHint(h).accessibilityValue(v)
     }
 
     /// Something VoiceOver reads that is not a control (a heading, a status).
     @MainActor
     func obLabel(_ label: String) -> some View {
-        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: label, hint: nil, control: false)) }
-        return accessibilityLabel(label)
+        let l = L(label)
+        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: l, hint: nil, control: false)) }
+        return accessibilityLabel(l)
     }
 }
 
@@ -180,7 +183,7 @@ struct OBChoiceCard: View {
                         .frame(width: 30, height: 30)
                         .background(RoundedRectangle(cornerRadius: 8).fill(selected ? OB.action : OB.surface))
                         .accessibilityHidden(true)
-                    Text(title).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(L(title)).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
                     Spacer(minLength: 4)
                     if selected {
                         Label("Selected", systemImage: "checkmark.circle.fill")
@@ -188,9 +191,9 @@ struct OBChoiceCard: View {
                             .labelStyle(.titleAndIcon)
                     }
                 }
-                Text(line).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                Text(L(line)).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 if let footnote {
-                    Text(footnote).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(L(footnote)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -203,7 +206,7 @@ struct OBChoiceCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .obControl(title, hint: [line, footnote].compactMap { $0 }.joined(separator: ". "),
+        .obControl(title, hint: [L(line), footnote.map { L($0) }].compactMap { $0 }.joined(separator: L(". ")),
                    value: selected ? "Selected" : "Not selected")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
@@ -224,7 +227,7 @@ struct OBSegments<V: Hashable>: View {
                 Button { selection = o.value } label: {
                     HStack(spacing: 5) {
                         if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).accessibilityHidden(true) }
-                        Text(o.title).font(.system(.callout, weight: on ? .semibold : .regular))
+                        Text(L(o.title)).font(.system(.callout, weight: on ? .semibold : .regular))
                     }
                     .foregroundStyle(on ? OB.actionText : OB.ink)
                     .padding(.horizontal, 12).frame(minHeight: 30)
@@ -233,7 +236,7 @@ struct OBSegments<V: Hashable>: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
+                .obControl(L("%@: %@", L(label), L(o.title)), hint: L("Choose %@ for %@", L(o.title), L(label).lowercased()),
                            value: on ? "Selected" : "Not selected")
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
@@ -254,13 +257,13 @@ struct OBSwitch: View {
         Button { isOn.toggle() } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(L(title)).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     if let detail {
-                        Text(detail).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        Text(L(detail)).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
-                Text(isOn ? "On" : "Off").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Text(isOn ? L("On") : L("Off")).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? OB.action : OB.line).frame(width: 38, height: 22)
                     Circle().fill(.white).frame(width: 18, height: 18).padding(2)
@@ -284,7 +287,7 @@ struct OBStatusTag: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 13, weight: .semibold))
-            Text(on ? onText : offText).font(.system(.callout, weight: .semibold))
+            Text(L(on ? onText : offText)).font(.system(.callout, weight: .semibold))
         }
         .foregroundStyle(on ? OB.ok : OB.ink2)
         .padding(.horizontal, 10).frame(minHeight: 26)

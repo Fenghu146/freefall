@@ -53,12 +53,12 @@ public final class SecureFieldMask: @unchecked Sendable {
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
             switch self {
-            case .noAccess: return "Allow Accessibility to share the screen"
-            case .noBounds: return "Screen paused: a password field is focused"
-            case .focusedUnknown: return "Freefall can't check the focused field for a password. Click into the app to continue."
-            case .webFieldUnknown: return "Freefall can't check this page for password fields. Click into the page to continue."
-            case .webPageTooLarge: return "This page is too large to check for password fields. Click into a field to continue."
-            case .webPageHidden: return "Freefall can't see this page's content, so it can't check it for password fields."
+            case .noAccess: return L("Allow Accessibility to share the screen")
+            case .noBounds: return L("Screen paused: a password field is focused")
+            case .focusedUnknown: return L("Freefall can't check the focused field for a password. Click into the app to continue.")
+            case .webFieldUnknown: return L("Freefall can't check this page for password fields. Click into the page to continue.")
+            case .webPageTooLarge: return L("This page is too large to check for password fields. Click into a field to continue.")
+            case .webPageHidden: return L("Freefall can't see this page's content, so it can't check it for password fields.")
             }
         }
     }

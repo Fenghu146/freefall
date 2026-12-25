@@ -490,7 +490,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Names the page that holds the switch on this macOS: Device Control and
     /// Data Access on 27.0 to 27.2, not Accessibility (public #1582, #1595).
     static func accessibilityMessage(page: String) -> String {
-        "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > \(page)."
+        L("Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > %@.", page)
     }
 
     /// On-screen windows now, as CGWindowListCopyWindowInfo reports them.

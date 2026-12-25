@@ -79,7 +79,7 @@ struct ShareArt: View {
                     }
                     .padding(10)
                 }
-                Text(privateApp.map { "Only \($0)" } ?? "Your screen")
+                Text(privateApp.map { L("Only %@", $0) } ?? L("Your screen"))
                     .font(.system(size: 12, weight: .bold)).foregroundStyle(paperInk)
                     .padding(.horizontal, 9).frame(height: 22)
                     .background(Capsule().fill(paper)).overlay(Capsule().stroke(paperLine))
@@ -91,7 +91,7 @@ struct ShareArt: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if recipients.isEmpty {
-                    SkyChip(text: "This Mac only", icon: "desktopcomputer", on: true)
+                    SkyChip(text: L("This Mac only"), icon: "desktopcomputer", on: true)
                 } else {
                     ForEach(recipients.prefix(3), id: \.self) { SkyChip(text: $0, icon: "building.2.fill") }
                 }
@@ -105,9 +105,9 @@ struct PermissionsArt: View {
     let granted: [Bool]
     var body: some View {
         HStack(spacing: 26) {
-            tile("hand.tap.fill", "Act", granted[0])
-            tile("rectangle.dashed.badge.record", "See", granted[1])
-            tile("mic.fill", "Hear", granted[2])
+            tile("hand.tap.fill", L("Act"), granted[0])
+            tile("rectangle.dashed.badge.record", L("See"), granted[1])
+            tile("mic.fill", L("Hear"), granted[2])
         }
         .environment(\.colorScheme, .light)
     }
@@ -144,7 +144,7 @@ struct PracticeStage: View {
     static let rest = CGPoint(x: 610, y: 116)
 
     var query: String { phase.rawValue >= GuidePhase.typing.rawValue ? "Jev" : "" }
-    var result: String { phase == .done ? "Results for Jev: Jev Lindqvist" : "No search yet" }
+    var result: String { phase == .done ? L("Results for Jev: Jev Lindqvist") : L("No search yet") }
 
     var target: CGPoint {
         switch phase {
@@ -176,7 +176,7 @@ struct PracticeStage: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(paperInk2)
-                        Text(query.isEmpty ? "Search people" : query).font(.system(size: 13))
+                        Text(query.isEmpty ? L("Search people") : query).font(.system(size: 13))
                             .foregroundStyle(query.isEmpty ? paperInk2 : paperInk)
                         Spacer()
                     }

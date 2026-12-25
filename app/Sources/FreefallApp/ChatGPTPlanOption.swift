@@ -109,7 +109,7 @@ extension AppState {
         if case .waiting = chatgptSigningIn { return }
         guard let launch = findCodex() else {
             chatgptSignIn = .missing
-            chatgptSigningIn = .failed("The Codex CLI is not installed. Install it (github.com/openai/codex), then sign in here.")
+            chatgptSigningIn = .failed(L("The Codex CLI is not installed. Install it (github.com/openai/codex), then sign in here."))
             return
         }
         chatgptSigningIn = .waiting(page: nil)
@@ -142,7 +142,7 @@ extension AppState {
             // hang: stop waiting for it now and ignore its late answer.
             abandoned = true
             self?.cancelChatGPTSignIn = nil
-            self?.chatgptSigningIn = .failed("Sign-in cancelled.")
+            self?.chatgptSigningIn = .failed(L("Sign-in cancelled."))
         }
     }
 
@@ -338,7 +338,7 @@ struct ChatGPTSignInControls: View {
             if state.chatgptSignIn.canSignIn {
                 Button("Sign in with ChatGPT") { state.signInToChatGPT() }
                     .buttonStyle(SecondaryButton())
-                    .help("Runs codex login for you, then switches Freefall to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; Freefall never sees it.")
+                    .help(L("Runs codex login for you, then switches Freefall to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; Freefall never sees it."))
             }
         }
     }

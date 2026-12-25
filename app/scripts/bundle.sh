@@ -118,6 +118,13 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    # Interface translations. Each .lproj is read by Bundle.main: SwiftUI
+    # Text("...") and the app's L("...") lookups pick the user's language
+    # (Simplified Chinese when the Mac is set to it, English otherwise).
+    for lproj in Resources/*.lproj; do
+      [ -d "$lproj" ] || continue
+      cp -R "$lproj" "$app/Contents/Resources/"
+    done
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then

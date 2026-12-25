@@ -23,11 +23,11 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
     /// The short name of the page.
     public var name: String {
         switch self {
-        case .agent: return "Agent"
-        case .share: return "What is sent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
-        case .practice: return "Practice"
+        case .agent: return L("Agent")
+        case .share: return L("What is sent")
+        case .permissions: return L("Permissions")
+        case .voice: return L("Voice")
+        case .practice: return L("Practice")
         }
     }
 
@@ -67,9 +67,9 @@ public enum OnboardingTab: Int, CaseIterable, Sendable {
 
     public var name: String {
         switch self {
-        case .agent: return "Agent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
+        case .agent: return L("Agent")
+        case .permissions: return L("Permissions")
+        case .voice: return L("Voice")
         }
     }
 
@@ -104,8 +104,8 @@ public struct OnboardingFlow: Equatable, Sendable {
 
     /// "Step 2 of 3", or "Practice" after the three steps.
     public var position: String {
-        guard let tab = step.tab else { return "Practice, optional" }
-        return "Step \(tab.number) of \(Self.tabCount)"
+        guard let tab = step.tab else { return L("Practice, optional") }
+        return L("Step %lld of %lld", tab.number, Self.tabCount)
     }
 
     public var canGoBack: Bool { step != .agent && !finished }

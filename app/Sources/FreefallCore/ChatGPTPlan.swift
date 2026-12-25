@@ -13,7 +13,7 @@ public enum ChatGPTPlan {
 
     /// The one line shown next to the option.
     public static let explainer =
-        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in."
+        L("Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.")
 
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, chatgpt, apiKey, signedOut, unknown
@@ -21,12 +21,12 @@ public enum ChatGPTPlan {
         /// One plain sentence for Settings and onboarding.
         public var summary: String {
             switch self {
-            case .unchecked: return "Checking for the Codex CLI"
-            case .missing: return "Codex CLI not found. Install it, then run codex login in Terminal."
-            case .chatgpt: return "Codex CLI found, signed in with ChatGPT."
-            case .apiKey: return "Codex is signed in with an API key, not a ChatGPT plan. Sign in with ChatGPT to use the plan."
-            case .signedOut: return "Codex CLI found but not signed in. Sign in with ChatGPT to use the plan."
-            case .unknown: return "Codex CLI found; could not tell if it is signed in."
+            case .unchecked: return L("Checking for the Codex CLI")
+            case .missing: return L("Codex CLI not found. Install it, then run codex login in Terminal.")
+            case .chatgpt: return L("Codex CLI found, signed in with ChatGPT.")
+            case .apiKey: return L("Codex is signed in with an API key, not a ChatGPT plan. Sign in with ChatGPT to use the plan.")
+            case .signedOut: return L("Codex CLI found but not signed in. Sign in with ChatGPT to use the plan.")
+            case .unknown: return L("Codex CLI found; could not tell if it is signed in.")
             }
         }
 
@@ -71,11 +71,11 @@ public enum ChatGPTPlan {
     /// Nil when it worked.
     public static func signInFailure(exitCode: Int32?, timedOut: Bool, cancelled: Bool, after: SignIn) -> String? {
         if after.usable { return nil }
-        if cancelled { return "Sign-in cancelled." }
-        if timedOut { return "Sign-in took longer than 3 minutes, so it stopped. Try again." }
-        if after == .apiKey { return "Codex is still signed in with an API key. Pick \"Sign in with ChatGPT\" on the page." }
-        if let exitCode, exitCode != 0 { return "Codex could not finish signing in (exit \(exitCode)). Try again." }
-        return "Codex did not report a ChatGPT sign-in. Try again."
+        if cancelled { return L("Sign-in cancelled.") }
+        if timedOut { return L("Sign-in took longer than 3 minutes, so it stopped. Try again.") }
+        if after == .apiKey { return L("Codex is still signed in with an API key. Pick \"Sign in with ChatGPT\" on the page.") }
+        if let exitCode, exitCode != 0 { return L("Codex could not finish signing in (exit %d). Try again.", exitCode) }
+        return L("Codex did not report a ChatGPT sign-in. Try again.")
     }
 
     /// The usual install folders, searched before PATH so an earlier PATH

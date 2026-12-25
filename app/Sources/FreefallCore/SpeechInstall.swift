@@ -57,7 +57,7 @@ public struct SpeechInstall: Equatable, Sendable {
         case .ready?: return id
         case .failed?: return nil
         default:
-            states[id] = .failed("The download stopped. Try again.")
+            states[id] = .failed(L("The download stopped. Try again."))
             return nil
         }
     }
