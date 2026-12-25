@@ -16,6 +16,7 @@ import pytest
 from freefall import datadir
 from freefall.app_notes import AppNotes
 from freefall.clock import SessionClock
+from freefall.instructions import Instructions
 from freefall.telemetry import Telemetry
 
 
@@ -32,6 +33,7 @@ def test_an_empty_folder_says_so(tmp_path):
 
 def test_every_store_is_listed_with_its_size(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
+    Instructions.in_data_dir(tmp_path).add("Use Apple Mail for email")
     Telemetry(str(tmp_path / "runs"), SessionClock())
     (tmp_path / "catalog").mkdir()
     (tmp_path / "catalog" / "openrouter.json").write_text(json.dumps({"fetched_at": 1, "models": []}))
@@ -39,6 +41,7 @@ def test_every_store_is_listed_with_its_size(tmp_path):
     text = joined(datadir.report(tmp_path))
 
     assert "app-notes.json" in text and "per-app notes" in text
+    assert "instructions.json" in text and "standing instructions" in text
     assert "catalog/" in text and "1 saved model list" in text
     assert "runs/" in text and "1 timing log" in text
     assert "B" in text  # a size, not just a name
@@ -49,6 +52,13 @@ def test_a_notes_file_that_cannot_be_read_is_named(tmp_path):
     text = joined(datadir.report(tmp_path))
     assert "app-notes.json" in text
     assert "freefall notes clear" in text
+
+
+def test_an_instructions_file_that_cannot_be_read_is_named(tmp_path):
+    (tmp_path / "instructions.json").write_text('{"version": 1, "lines": [')
+    text = joined(datadir.report(tmp_path))
+    assert "instructions.json" in text
+    assert "freefall instructions clear" in text
 
 
 def test_a_task_store_that_is_not_a_database_is_named(tmp_path):

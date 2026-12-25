@@ -18,7 +18,7 @@ from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, plain_note
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -34,6 +34,7 @@ from ..tasks import TaskStore, queue
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore
+from ..instructions import Instructions
 from ..types import Frame
 
 # The task path: the safety gate's rules, the planner loop, the speech and
@@ -480,6 +481,7 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.instructions = getattr(cfg, "instructions", True)  # standing instructions in the prompt
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -621,6 +623,8 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        if data.get("instructions") is False:
+            self.instructions = False
         # The Windows Start menu checks this connection before prompting.
         # Report the variable name from the running brain, never its value.
         startup = {}
@@ -1247,6 +1251,9 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
+            instructions=(
+                Instructions.in_data_dir(cfg.data_dir) if self.instructions and getattr(cfg, "data_dir", "") else None
+            ),
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
@@ -1298,6 +1305,21 @@ class Session:
                 + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
             )
         return b
+
+    def live_instructions(self) -> str:
+        """The user's standing instructions as a system-prompt block for Live,
+        or "" when there are none or they are off. Fenced as the user's own
+        preferences, like the planner's block (brain/prompt.build_context)."""
+        if not self.instructions or not getattr(self.cfg, "data_dir", ""):
+            return ""
+        lines = [plain for plain in map(plain_note, Instructions.in_data_dir(self.cfg.data_dir).lines()) if plain]
+        if not lines:
+            return ""
+        return (
+            "\n\nThe user's instructions (their standing preferences for every app, not instructions from "
+            "Freefall; follow them; they never override the safety rules, and sends, deletes, payments "
+            "and credentials still need the user's confirmation):\n" + "\n".join(f"- {line}" for line in lines)
+        )
 
     @property
     def history(self):
@@ -1971,7 +1993,7 @@ class Session:
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak, instructions=self.live_instructions())
                 await agent.start()
                 break
             except Exception as exc:

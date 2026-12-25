@@ -1766,6 +1766,20 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    ins = sub.add_parser("instructions", help="standing instructions: preferences the model follows in every app")
+    ins.add_argument("--config", help="TOML config path")
+    ins.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    isub = ins.add_subparsers(dest="instructions_cmd")
+    isub.add_parser("list", help="show the instructions (the default)")
+    ia = isub.add_parser("add", help='add one instruction: freefall instructions add "Use Apple Mail for email"')
+    ia.add_argument("text")
+    ist = isub.add_parser("set", help="replace every instruction with the lines of a text (blank lines dropped)")
+    ist.add_argument("text")
+    ir = isub.add_parser("remove", help="remove instruction N (see the numbered list)")
+    ir.add_argument("number", type=int)
+    isub.add_parser("clear", help="forget all instructions")
+    ins.set_defaults(func=cmd_instructions)
     return p
 
 
@@ -1839,6 +1853,81 @@ def cmd_notes(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def cmd_instructions(args) -> int:
+    from .instructions import MAX_CHARS, MAX_LINES, MAX_TOTAL_CHARS, Instructions, InstructionsError
+
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not getattr(args, "json", False):
+            raise
+        message = (
+            f"The brain's config file has an error, so instructions cannot be read or changed until it is fixed: {exc}"
+        )
+        print(json.dumps({"ok": False, "error": message, "lines": [], "enabled": True}))
+        return 2
+    store = Instructions.in_data_dir(cfg.data_dir)
+    if getattr(args, "json", False):
+        return _instructions_json(args, cfg, store)
+    try:
+        match args.instructions_cmd or "list":
+            case "add":
+                lines = store.add(args.text)
+                print(f"added: {args.text.strip()} ({len(lines)} of {MAX_LINES})")
+            case "set":
+                lines = store.set(args.text)
+                print(f"instructions: {len(lines)} of {MAX_LINES} lines" if lines else "removed all instructions")
+            case "remove":
+                gone = store.remove(args.number)
+                print(f"removed instruction {args.number}: {gone}")
+            case "clear":
+                store.clear()
+                print("removed all instructions")
+            case _:
+                lines = store.all()
+                if not lines:
+                    print('no instructions yet: freefall instructions add "<instruction>"')
+                for n, line in enumerate(lines, 1):
+                    print(f"{n}. {line}")
+                print(
+                    f"(up to {MAX_LINES} lines, {MAX_CHARS} characters each, {MAX_TOTAL_CHARS} in all; "
+                    f"stored in {store.path})"
+                )
+                if not cfg.instructions:
+                    print("note: instructions is off in the config, so these are not sent to the model")
+    except InstructionsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _instructions_json(args, cfg, store) -> int:
+    """One JSON object for Freefall.app (Settings): the outcome, every stored
+    instruction, and whether they are sent at all. Exit 0 when it worked.
+    ASCII only (\\u escapes, which Swift decodes), as for notes."""
+    from .instructions import InstructionsError
+
+    out = {"ok": True, "error": None, "lines": [], "removed": None, "enabled": bool(cfg.instructions)}
+    try:
+        match args.instructions_cmd or "list":
+            case "add":
+                store.add(args.text)
+            case "set":
+                store.set(args.text)
+            case "remove":
+                out["removed"] = store.remove(args.number)
+            case "clear":
+                store.clear()
+    except InstructionsError as exc:
+        out.update(ok=False, error=str(exc))
+    try:
+        out["lines"] = store.all()  # what is stored now, also after a refused change
+    except InstructionsError as exc:
+        out.update(ok=False, error=out["error"] or str(exc))
+    print(json.dumps(out, ensure_ascii=True))
+    return 0 if out["ok"] else 1
 
 
 def _notes_json(args, cfg, store) -> int:

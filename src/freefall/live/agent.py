@@ -294,11 +294,15 @@ class LiveAgent:
         busy_hold_s: float = 4.0,
         burst_s: float = 2.0,
         speak: bool = False,
+        instructions: str = "",
     ):
         self.s = session
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
+        # The user's standing instructions, already fenced by the session
+        # (Session.live_instructions); "" = none. Added to the system prompt.
+        self.instructions = instructions
         self.crop_below = crop_below
         self.keepalive_s = keepalive_s
         # Frame pacing (LiveKit-style): the backend's max fps while the user
@@ -346,7 +350,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(LIVE_PROMPT + self.instructions, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
