@@ -172,6 +172,18 @@ impl Capture for RecordingCapture {
     }
 }
 
+/// Actual desktop pointer and foreground HWND, not the model's reported state.
+fn desktop_position() -> ([i32; 2], isize) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+    let mut point = POINT::default();
+    // SAFETY: only reads the system cursor and foreground window.
+    unsafe {
+        GetCursorPos(&mut point).unwrap();
+        ([point.x, point.y], GetForegroundWindow().0 as isize)
+    }
+}
+
 fn values(nodes: &[AxNode], out: &mut Vec<String>) {
     for n in nodes {
         out.extend(n.value.clone());
@@ -266,6 +278,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     )
     .unwrap();
 
+    let before = desktop_position();
     c.send_text("fill in the name and press the button").unwrap();
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut last = Instant::now();
@@ -299,6 +312,11 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
     assert_eq!(pressed, "pressed name=hello from freefall");
+    assert_eq!(
+        desktop_position(),
+        before,
+        "background automation must not move the pointer or change the foreground window"
+    );
 
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
@@ -697,7 +715,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
-    let prev_fg = unsafe { GetForegroundWindow() }.0 as isize;
+    let (prev_pointer, prev_fg) = desktop_position();
     let (tx, rx) = channel();
     let ui = std::thread::spawn(move || {
         // SAFETY: self-contained Win32 test window shown without stealing foreground focus.
@@ -797,6 +815,34 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         }
     }
     let _cleanup = Cleanup(main, Some(ui));
+    // Distinguish a genuine focus theft from an unrelated runner foreground
+    // change, with a stage-specific assertion and the actual target HWND.
+    let assert_desktop = |stage: &str| {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let actual = desktop_position();
+        let mut foreground_pid = 0;
+        if actual.1 != 0 {
+            // SAFETY: query the ownership of the reported foreground window.
+            unsafe {
+                GetWindowThreadProcessId(HWND(actual.1 as *mut _), Some(&mut foreground_pid));
+            }
+        }
+        eprintln!(
+            "background E2E {stage}: desktop {actual:?}, foreground pid {foreground_pid}, fixture HWND {:?} pid {}",
+            main.0,
+            std::process::id()
+        );
+        assert_eq!(
+            actual,
+            (prev_pointer, prev_fg),
+            "background E2E {stage}: changed cursor or foreground"
+        );
+        assert_ne!(
+            actual.1, main.0 as isize,
+            "fixture must remain nonforeground during {stage}"
+        );
+    };
+    assert_desktop("fixture shown without activation");
 
     win::init().unwrap();
     let me = std::process::id();
@@ -819,12 +865,10 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         }
         gui.hwndFocus.0 as isize | gui.hwndCaret.0 as isize
     };
-    // A posted button-down makes a classic Edit take its thread's focus, and
-    // keys then follow that focus as on main. To test what happens when the
-    // app reports no focus (the reported bug), the UI thread drops its focus
-    // after the click's messages (posted after them, so handled after them).
-    // Waits until the window handled it, so the click's own messages (posted
-    // before it) have run too.
+    // The synthetic app explicitly clears its own thread focus so the
+    // nonforeground routing path must choose a unique or virtually selected
+    // control. Clearing focus must itself leave desktop foreground alone.
+    // Waiting for the window also flushes previously posted messages.
     let clear_focus = || {
         let seen = FOCUS_CLEARED.load(std::sync::atomic::Ordering::SeqCst);
         // SAFETY: posts to our own test window.
@@ -847,6 +891,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     // RichEdit child (skipping hidden, password and read-only fields),
     // delivers "Hello" without stealing foreground focus, and verifies arrival.
     clear_focus();
+    assert_desktop("fixture focus cleared");
     b.input
         .post(
             &[PlannedEvent::Unicode { text: "Hello".into() }],
@@ -855,12 +900,13 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(rich_rw), "Hello");
-    assert_eq!(unsafe { GetForegroundWindow() }.0 as isize, prev_fg);
+    assert_desktop("unique RichEdit typed without focus");
 
     // Showing a second writable field without clicking makes the target ambiguous.
     unsafe {
         let _ = ShowWindow(edit_extra, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
     }
+    assert_desktop("second field shown");
     let err = b
         .input
         .post(
@@ -870,6 +916,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap_err();
     assert!(err.starts_with("type_not_delivered: "), "{err}");
+    assert_desktop("ambiguous target rejected");
 
     use freefall_client_core::lines::Button;
     let center = |h: HWND| {
@@ -917,12 +964,20 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
     };
 
-    // Clicking the second writable field routes typing there, leaving rich_rw untouched.
+    // Native Windows Edit controls activate their thread when they handle a
+    // raw button-down. In a nonforeground app Freefall must select the
+    // intended text target virtually, without sending a mouse message.
     let before_click = state(edit_extra);
-    b.input
-        .post(&click(edit_extra), Mode::Background, Some(target))
-        .unwrap();
+    assert_eq!(
+        b.input
+            .post(&click(edit_extra), Mode::Background, Some(target))
+            .unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual nonforeground writable Edit click");
+    assert_eq!(thread_focus(), 0, "virtual click may not establish real keyboard focus");
     clear_focus();
+    assert_desktop("fixture focus remains cleared after virtual click");
     let after_click = state(edit_extra);
     b.input
         .post(
@@ -949,12 +1004,15 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     }
     assert_eq!(text_of(rich_rw), "Hello");
     assert_eq!(text_of(edit_ro), "fixed");
+    assert_desktop("typed into exact virtually selected writable Edit");
 
-    // A drag that goes down on the password field does not make it the key
-    // target (only click and double lines do, as the core's `clicked`):
-    // typing still goes to the field clicked last (public #1155 review).
+    // A drag on the nonforeground password Edit cannot safely be simulated
+    // as raw mouse events: it would potentially activate the native control.
+    // Refuse the complete drag before posting a button-down and retain the
+    // last virtual target (public #1155 routing regression).
     let (px, py) = center(edit_pw);
-    b.input
+    let err = b
+        .input
         .post(
             &[
                 PlannedEvent::MouseMove { x: px, y: py },
@@ -965,7 +1023,9 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
             Mode::Background,
             Some(target),
         )
-        .unwrap();
+        .unwrap_err();
+    assert!(err.starts_with("background_focus"), "{err}");
+    assert_desktop("nonforeground password drag rejected");
     clear_focus();
     b.input
         .post(
@@ -975,10 +1035,15 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(edit_extra), "xyz");
+    assert_desktop("previous selection survived refused drag");
 
-    // Clicking the password field: the line is refused, nothing is typed
-    // there or moved on to another field.
-    b.input.post(&click(edit_pw), Mode::Background, Some(target)).unwrap();
+    // A virtual click names the password field, but typing must be refused;
+    // it must neither activate the window nor type into another field.
+    assert_eq!(
+        b.input.post(&click(edit_pw), Mode::Background, Some(target)).unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual password selection");
     clear_focus();
     let err = b
         .input
@@ -994,13 +1059,41 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     assert!(!err.contains("pw-secret"), "error must not leak typed text: {err}");
     assert_eq!(text_of(edit_extra), "xyz");
     assert_eq!(text_of(rich_rw), "Hello");
+    assert_desktop("secure text refused");
+
+    // A virtually selected read-only field must not fall through to a
+    // writable field either. The OS would normally discard such typing.
+    assert_eq!(
+        b.input.post(&click(edit_ro), Mode::Background, Some(target)).unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual read-only selection");
+    let err = b
+        .input
+        .post(
+            &[PlannedEvent::Unicode {
+                text: "readonly-ignored".into(),
+            }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap_err();
+    assert_eq!(err, "bad_command: the field is read-only");
+    assert_eq!(text_of(edit_ro), "fixed");
+    assert_eq!(text_of(rich_rw), "Hello");
+    assert_eq!(text_of(edit_extra), "xyz");
+    assert_desktop("read-only text refused without fallback");
 
     // Part of the text kept (EM_LIMITTEXT=3) is delivered, not a drop: a
     // "not delivered" would invite typing it all again (public #1155 review).
-    b.input
-        .post(&click(edit_extra), Mode::Background, Some(target))
-        .unwrap();
+    assert_eq!(
+        b.input
+            .post(&click(edit_extra), Mode::Background, Some(target))
+            .unwrap(),
+        "virtual-text-target"
+    );
     clear_focus();
+    assert_desktop("reselected writable field without native focus");
     let empty_u16 = [0u16];
     unsafe {
         SendMessageW(
@@ -1019,6 +1112,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(edit_extra), "123");
+    assert_desktop("truncated accepted text");
     // A field whose text does not change at all fails, without the text.
     let err = b
         .input
@@ -1030,4 +1124,455 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         .unwrap_err();
     assert!(err.starts_with("type_not_delivered: "), "{err}");
     assert!(!err.contains("456"), "error must not leak typed text: {err}");
+    assert_desktop("undelivered text rejected");
+}
+
+/// An actual Private-mode fixture with actual capture, UI Automation and input.
+/// The peer is a deterministic in-memory transport so even a malformed or
+/// deliberately unsafe brain command can be tested without a provider key.
+fn controlled_fixture(
+    mode: Mode,
+) -> (
+    Fixture,
+    Client<freefall_client_core::transport::MemTransport>,
+    freefall_client_core::transport::MemTransport,
+    u32,
+) {
+    use freefall_client_core::transport::{Transport, mem_pair};
+    win::init().unwrap();
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    let mut backends = win::backends(Some(target), true).unwrap();
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let trees = Rc::new(RefCell::new(Vec::new()));
+    backends.capture = Box::new(RecordingCapture {
+        inner: backends.capture,
+        frames: frames.clone(),
+    });
+    backends.ax = Box::new(RecordingAx {
+        inner: backends.ax,
+        trees: trees.clone(),
+        reads: Rc::new(RefCell::new(Vec::new())),
+    });
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = mode;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let (client, mut peer) = mem_pair();
+    peer.send_text(r#"{"type":"session.created","data":{"session":"s1","brain":"fixture-wire"}}"#.into())
+        .unwrap();
+    let mut c = Client::new(cfg, client, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap());
+    let (owner, w, h) = *frames.borrow().last().unwrap();
+    assert_eq!(owner, Some(target));
+    let (table, _) = privacy::element_table(trees.borrow().last().unwrap(), target, [w, h]);
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .and_then(|e| e.n)
+        .expect("fixture's actual UIA button");
+    (fx, c, peer, button)
+}
+
+fn fixture_press(id: &str, mode: Mode, button: u32) -> freefall_client_core::protocol::WireCommand {
+    use freefall_client_core::protocol::{ElementRef, WireCommand};
+    WireCommand {
+        cmd_id: id.into(),
+        line: format!("press #{button}"),
+        seq: None,
+        frame_seq: Some(1),
+        mode: Some(mode),
+        target: None,
+        // First captured element table, built from the real fixture above.
+        element: Some(ElementRef {
+            table: "t1".into(),
+            n: button,
+        }),
+        confirmed: Some(true),
+    }
+}
+
+/// Defense in depth: even a peer that sends a valid reference to a real
+/// enabled button and claims user confirmation cannot press it in Guide.
+#[test]
+fn guide_session_refuses_an_acting_command_on_the_real_fixture() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::protocol::{Commands, Say, encode, ev};
+    use freefall_client_core::transport::Transport;
+    let (fx, mut c, mut peer, button) = controlled_fixture(Mode::Guide);
+    let before = desktop_position();
+    peer.send_text(encode(
+        ev::SAY,
+        Some("s1"),
+        0.0,
+        1,
+        &Say {
+            text: "The button is labelled Press me.".into(),
+        },
+    ))
+    .unwrap();
+    c.pump(Duration::from_secs(1)).unwrap();
+    assert_eq!(c.said, ["The button is labelled Press me."]);
+
+    peer.send_text(encode(
+        ev::COMMANDS,
+        Some("s1"),
+        0.0,
+        2,
+        &Commands {
+            cmds: vec![fixture_press("guide-press", Mode::Guide, button)],
+            frame_seq: Some(1),
+        },
+    ))
+    .unwrap();
+    c.pump(Duration::from_secs(1)).unwrap();
+    let refused = c.results.iter().find(|r| r.cmd_id == "guide-press").unwrap();
+    assert!(!refused.ok);
+    assert_eq!(refused.error.as_deref(), Some("bad_command: guide mode never acts"));
+    // Real fixture would print a press even if the client incorrectly reported a refusal.
+    assert!(matches!(
+        fx.out.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(desktop_position(), before);
+}
+
+/// Guide coordinates represent a captured region, not permission to point
+/// at stale desktop pixels. Moving the real fixture invalidates the old
+/// frame. Only a freshly captured frame may map a new guide point.
+#[test]
+fn moving_the_real_private_window_invalidates_old_guide_coordinates() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::protocol::WireCommand;
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+    let (fx, mut c, _peer, _) = controlled_fixture(Mode::Guide);
+    let target = fixture_target(&fx);
+    let (hwnd, [left, top, _, _]) = fixture_window(target);
+    let mut point = WireCommand {
+        cmd_id: "guide-point".into(),
+        line: "point 20 20".into(),
+        seq: None,
+        frame_seq: Some(1),
+        mode: Some(Mode::Guide),
+        target: None,
+        element: None,
+        confirmed: None,
+    };
+    let before = desktop_position();
+    let (x, y) = c.guide_point(&point).expect("fresh frame maps to the current fixture");
+    // SAFETY: moves only the synthetic fixture, without activating it.
+    unsafe {
+        SetWindowPos(
+            win::probe::hwnd(hwnd),
+            None,
+            left + 40,
+            top + 40,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (new_left, new_top) = loop {
+        let (_, [new_left, new_top, _, _]) = fixture_window(target);
+        if (left, top) != (new_left, new_top) {
+            break (new_left, new_top);
+        }
+        assert!(Instant::now() < deadline, "fixture did not move");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        c.guide_point(&point),
+        None,
+        "old frame must not place a marker at stale coordinates"
+    );
+    assert!(c.capture_once().unwrap(), "fresh capture after moving");
+    point.frame_seq = Some(2);
+    let (nx, ny) = c.guide_point(&point).expect("new frame maps safely");
+    assert!((nx - x - f64::from(new_left - left)).abs() <= 1.0);
+    assert!((ny - y - f64::from(new_top - top)).abs() <= 1.0);
+    assert_eq!(desktop_position(), before);
+}
+
+/// An Esc pair seen by the real Win32 hooks cancels the entire queued batch,
+/// including a real UI Automation press waiting behind an unfinished delay.
+/// A deliberately late command from the peer cannot resume the stopped session.
+#[test]
+fn escape_stops_real_session_queue_and_refuses_late_commands() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::protocol::{Commands, WireCommand, encode, ev};
+    use freefall_client_core::transport::Transport;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
+    };
+    let (fx, mut c, mut peer, button) = controlled_fixture(Mode::Background);
+    let monitor = win::monitor::Monitor::start().unwrap();
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+    let before = desktop_position();
+    let batch = Commands {
+        cmds: vec![
+            WireCommand {
+                cmd_id: "before-stop".into(),
+                line: "wait 10000".into(),
+                seq: None,
+                frame_seq: None,
+                mode: Some(Mode::Background),
+                target: None,
+                element: None,
+                confirmed: None,
+            },
+            fixture_press("queued-press", Mode::Background, button),
+        ],
+        frame_seq: Some(1),
+    };
+    peer.send_text(encode(ev::COMMANDS, Some("s1"), 0.0, 1, &batch))
+        .unwrap();
+    c.pump(Duration::from_secs(1)).unwrap();
+    assert!(!c.stopped() && c.results.is_empty(), "the wait must still be pending");
+
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0, // untagged, not the agent's own input
+            },
+        },
+    };
+    let pair = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: only initialized Esc records; this opt-in test owns its desktop.
+    unsafe {
+        assert_eq!(SendInput(&pair, size_of::<INPUT>() as i32), 2);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let stop_sent = Instant::now();
+    unsafe {
+        assert_eq!(SendInput(&pair, size_of::<INPUT>() as i32), 2);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !c.stopped() {
+        c.poll_user().unwrap();
+        assert!(Instant::now() < deadline, "the session did not stop after Esc twice");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!(
+        "native E2E: second Esc to session stop (ms): {}",
+        stop_sent.elapsed().as_millis()
+    );
+    for id in ["before-stop", "queued-press"] {
+        let r = c.results.iter().find(|r| r.cmd_id == id).unwrap();
+        assert!(!r.ok);
+        assert!(r.error.as_deref().is_some_and(|e| e.contains("interrupted")));
+    }
+    let late = Commands {
+        cmds: vec![fixture_press("late-press", Mode::Background, button)],
+        frame_seq: Some(1),
+    };
+    peer.send_text(encode(ev::COMMANDS, Some("s1"), 0.0, 2, &late)).unwrap();
+    c.pump(Duration::from_secs(1)).unwrap();
+    let refused = c.results.iter().find(|r| r.cmd_id == "late-press").unwrap();
+    assert!(!refused.ok);
+    assert!(refused.error.as_deref().is_some_and(|e| e.contains("stopped")));
+    assert!(!c.capture_once().unwrap(), "a stopped session must not capture again");
+    assert!(matches!(
+        fx.out.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(desktop_position(), before);
+}
+
+/// Created by the production GUI's native window code, not a test substitute.
+#[test]
+fn native_hud_shows_without_activation_and_passive_surface_is_click_through() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTTRANSPARENT,
+        IsWindowVisible, MA_NOACTIVATE, SendMessageW, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    };
+    win::init().unwrap();
+    let fx = fixture();
+    let (_, [left, top, right, bottom]) = fixture_window(fixture_target(&fx));
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    let before = desktop_position();
+    let hud = win::hud::HudWindows::new().expect("create the native GUI overlay");
+    hud.show().expect("show native GUI without taking focus");
+    hud.point(x as f64, y as f64)
+        .expect("show guide ring at a real screen point");
+    let answer = "Guide only — 请点击这里。\nNo computer input.";
+    hud.say(answer).expect("show the native multi-line caption");
+    let status = hud.status_hwnd();
+    let controls = hud.button_hwnd();
+    let point = hud.point_hwnd();
+    let caption = hud.caption_hwnd();
+    // SAFETY: query/paint these production HUD windows, which live on
+    // this thread; the hit-test message is a query, not a click.
+    unsafe {
+        for h in [status, controls, point, caption] {
+            assert!(IsWindowVisible(h).as_bool(), "the HUD window was not shown");
+            // Execute the real GDI paint synchronously, not just class registration.
+            assert!(RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_UPDATENOW).as_bool());
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            assert_ne!(ex & WS_EX_NOACTIVATE.0, 0, "HUD windows cannot activate implicitly");
+            let mut affinity = 0;
+            GetWindowDisplayAffinity(h, &mut affinity).unwrap();
+            assert_eq!(
+                affinity, WDA_EXCLUDEFROMCAPTURE.0,
+                "the production HUD itself must be marked excluded from capture on supported Windows"
+            );
+        }
+        let control_ex = GetWindowLongPtrW(controls, GWL_EXSTYLE) as u32;
+        assert_eq!(control_ex & WS_EX_TRANSPARENT.0, 0, "Stop must receive clicks");
+        let activation = SendMessageW(controls, WM_MOUSEACTIVATE, Some(WPARAM(0)), Some(LPARAM(0)));
+        assert_eq!(activation.0, MA_NOACTIVATE as isize, "Stop must not take focus");
+        let mut text = [0u16; 512];
+        let length = GetWindowTextW(caption, &mut text).max(0) as usize;
+        assert_eq!(String::from_utf16_lossy(&text[..length]), answer);
+        for h in [status, point, caption] {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            assert_ne!(ex & WS_EX_LAYERED.0, 0);
+            assert_ne!(ex & WS_EX_TRANSPARENT.0, 0, "passive surface must be click-through");
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).unwrap();
+            assert!(r.right > r.left && r.bottom > r.top);
+            let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            if h == point {
+                assert!((cx - x).abs() <= 1 && (cy - y).abs() <= 1, "guide ring at wrong point");
+            }
+            // LPARAM of WM_NCHITTEST is screen x/y signed 16-bit coordinates.
+            let pt = ((cy & 0xffff) << 16) | (cx & 0xffff);
+            let hit = SendMessageW(h, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(pt as isize)));
+            assert_eq!(hit.0, HTTRANSPARENT as isize, "passive HUD hit-test");
+        }
+    }
+    assert_eq!(
+        desktop_position(),
+        before,
+        "showing the native HUD stole focus or mouse"
+    );
+    assert!(hud.point(f64::NAN, 0.0).is_err(), "invalid point must be rejected");
+    assert!(
+        !unsafe { IsWindowVisible(point) }.as_bool(),
+        "invalid point must hide stale ring"
+    );
+    hud.say("").unwrap();
+    assert!(
+        !unsafe { IsWindowVisible(caption) }.as_bool(),
+        "cleared answer must hide caption"
+    );
+    hud.hide();
+    assert_eq!(desktop_position(), before, "hiding the native HUD stole focus or mouse");
+}
+
+/// Exercises the production GUI process entry point, without a model, screen
+/// share approval or microphone. A demo is clearly labelled and nonactivating.
+#[test]
+fn gui_executable_demo_opens_and_closes_native_windows_without_stealing_focus() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+    use windows::core::{PCWSTR, w};
+    win::init().unwrap();
+    let fx = fixture();
+    let _ = fixture_window(fixture_target(&fx));
+    let before = desktop_position();
+    let mut gui = Proc(
+        Command::new(env!("CARGO_BIN_EXE_freefall-gui"))
+            .arg("--demo")
+            .spawn()
+            .expect("start the real GUI executable"),
+    );
+    let pid = gui.0.id();
+    let own_window = |class: PCWSTR| -> Option<HWND> {
+        // SAFETY: looking up our test process' own top-level window by its
+        // production class. Reject another process rather than closing it.
+        unsafe {
+            let h = FindWindowW(class, None).ok()?;
+            let mut owner = 0;
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            (owner == pid).then_some(h)
+        }
+    };
+    let window_title = |status: HWND| {
+        let mut value = [0u16; 512];
+        // SAFETY: top-level window text, no foreign edit or password reads.
+        let len = unsafe { GetWindowTextW(status, &mut value) }.max(0) as usize;
+        String::from_utf16_lossy(&value[..len])
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (status, control, point, caption, launcher) = loop {
+        if let (Some(status), Some(control), Some(point), Some(caption), Some(launcher)) = (
+            own_window(w!("FreefallHudStatus")),
+            own_window(w!("FreefallHudControl")),
+            own_window(w!("FreefallGuidePoint")),
+            own_window(w!("FreefallHudCaption")),
+            own_window(w!("FreefallLauncher")),
+        ) {
+            // SAFETY: read visibility of the GUI process' windows.
+            if unsafe {
+                [status, control, point, caption]
+                    .into_iter()
+                    .all(|h| IsWindowVisible(h).as_bool())
+                    && !IsWindowVisible(launcher).as_bool()
+            } && window_title(status).contains("Demo")
+                && window_title(caption).contains("local demo")
+            {
+                break (status, control, point, caption, launcher);
+            }
+        }
+        assert!(
+            gui.0.try_wait().unwrap().is_none(),
+            "GUI exited before its native preview became visible"
+        );
+        assert!(Instant::now() < deadline, "GUI preview did not become visible");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    let title = window_title(status);
+    assert!(
+        title.contains("Demo") && title.contains("no screen or audio"),
+        "{title:?}"
+    );
+    assert_eq!(desktop_position(), before, "production GUI demo stole focus or pointer");
+    // SAFETY: closes only the GUI process launched by this test.
+    unsafe {
+        PostMessageW(Some(launcher), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(code) = gui.0.try_wait().unwrap() {
+            assert!(code.success(), "GUI close failed: {code}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "GUI did not exit on close");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    for h in [status, control, point, caption] {
+        assert!(
+            !unsafe { IsWindow(Some(h)) }.as_bool(),
+            "GUI left an overlay window open"
+        );
+    }
+    assert_eq!(desktop_position(), before);
 }

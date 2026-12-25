@@ -247,11 +247,57 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_feedback(client_name, a, backends, hooks, output, |_| {})
+}
+
+/// The GUI sees state and speech events as they arrive, rather than waiting
+/// for the terminal's final summary. GuidePoint is already mapped to current
+/// global physical pixels. No event callback authorizes input.
+#[derive(Debug, Clone, Copy)]
+pub enum Feedback<'a> {
+    Brain(&'a BrainEvent),
+    GuidePoint {
+        x: f64,
+        y: f64,
+    },
+    /// A frame was transmitted successfully (not merely permission granted).
+    CaptureSent,
+}
+
+pub fn run_with_feedback(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+    feedback: impl FnMut(Feedback<'_>),
+) -> Result<(), String> {
+    run_with_feedback_audio(client_name, a, backends, hooks, output, feedback, None)
+}
+
+/// A recording callback opens its source lazily, after recipient consent.
+/// It returns PCM16 chunks, Some(empty) when temporarily idle, or None at
+/// intentional end of capture. It must not block waiting for a full utterance.
+pub type AudioSource<'a> = &'a mut dyn FnMut() -> Result<Option<Vec<u8>>, String>;
+
+pub fn run_with_feedback_audio(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
     mut output: impl FnMut(String),
+    mut feedback: impl FnMut(Feedback<'_>),
+    audio: Option<AudioSource<'_>>,
 ) -> Result<(), String> {
+    let has_request = a.text.is_some() || audio.is_some();
+    if a.text.is_some() && audio.is_some() {
+        return Err("choose either a spoken or a typed request".into());
+    }
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if has_request && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -285,7 +331,7 @@ pub fn run_with_output(
         };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
-    let windows_probe = a.fake && a.text.is_none() && cfg.platform.as_deref() == Some("windows");
+    let windows_probe = a.fake && !has_request && cfg.platform.as_deref() == Some("windows");
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
@@ -316,29 +362,61 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if !has_request {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
+    if audio.is_some()
+        && !created
+            .stt
+            .as_deref()
+            .is_some_and(|spec| !matches!(spec.trim().to_ascii_lowercase().as_str(), "" | "off" | "none"))
+    {
+        return Err("voice is not configured in the brain (STT is off or unavailable); choose a speech provider or type instead".into());
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
+        gate.check_media(&recipients, &mut output, audio.is_some())?;
+    }
+    c.poll_user()?;
+    if c.stopped() {
+        output(format!("stopped: {}", c.stop_reason()));
+        return Ok(());
     }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
-    if !sent {
+    if sent {
+        feedback(Feedback::CaptureSent);
+    } else {
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
+    c.poll_user()?;
+    if c.stopped() {
+        output(format!("stopped: {}", c.stop_reason()));
+        return Ok(());
+    }
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let budget = Duration::from_secs(a.seconds);
+    let outcome = match audio {
+        Some(source) => stream_recording(&mut c, budget, start, source, &mut feedback).and_then(|finished| {
+            if finished {
+                Ok(())
+            } else {
+                wait_for_task_feedback(&mut c, budget, || start.elapsed(), &mut feedback)
+            }
+        }),
+        None => {
+            c.send_text(a.text.as_ref().expect("typed request"))?;
+            wait_for_task_feedback(&mut c, budget, || start.elapsed(), &mut feedback)
+        }
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -354,7 +432,7 @@ pub fn run_with_output(
         output(format!("say: {s}"));
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output(format!("stopped: {}", c.stop_reason()));
     }
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
@@ -394,10 +472,130 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
 /// huge `--seconds` never overflows an `Instant`.
+#[cfg(test)]
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    elapsed: impl FnMut() -> Duration,
+) -> Result<(), String> {
+    wait_for_task_feedback(c, budget, elapsed, &mut |_| {})
+}
+
+fn event_feedback<T: Transport>(c: &mut Client<T>, event: &BrainEvent, callback: &mut impl FnMut(Feedback<'_>)) {
+    callback(Feedback::Brain(event));
+    match event {
+        BrainEvent::Commands(batch) => {
+            for cmd in &batch.cmds {
+                if let Some((x, y)) = c.guide_point(cmd) {
+                    callback(Feedback::GuidePoint { x, y });
+                }
+            }
+        }
+        BrainEvent::InkDraw(ink) => {
+            if let Some((x, y)) = c.ink_point(ink) {
+                callback(Feedback::GuidePoint { x, y });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn task_outcome(event: &BrainEvent) -> Option<Result<(), String>> {
+    match event {
+        BrainEvent::TaskUpdated(t) => match t.state.as_str() {
+            "done" => Some(Ok(())),
+            "stopped" => Some(Err("task stopped".into())),
+            _ => None,
+        },
+        BrainEvent::Error(e) if REFUSED_REQUEST.contains(&e.code.as_str()) => Some(Err(e.message.clone())),
+        _ => None,
+    }
+}
+
+/// Match Mac's default maxFPS of 4 and one-second static heartbeat on
+/// Windows. This is screen-frame delivery to the local brain, not a promise
+/// about the remote vision model's visual sampling rate.
+fn frame_interval<T: Transport>(c: &Client<T>) -> Duration {
+    if c.cfg.platform.as_deref() == Some("windows") {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(1)
+    }
+}
+
+fn refresh_frame<T: Transport>(c: &mut Client<T>, feedback: &mut impl FnMut(Feedback<'_>)) -> Result<(), String> {
+    let sent = if c.cfg.platform.as_deref() == Some("windows") {
+        c.capture_if_changed()?
+    } else {
+        c.capture_once()?
+    };
+    if sent {
+        feedback(Feedback::CaptureSent);
+    }
+    Ok(())
+}
+
+/// Read at the device's cadence while forwarding PCM, receiving brain
+/// events, and refreshing screen independently of utterance completion.
+/// Stop is checked before the source opens and after each read; no
+/// audio.end (which commits the recording) is sent on cancellation.
+fn stream_recording<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
+    start: Instant,
+    source: AudioSource<'_>,
+    feedback: &mut impl FnMut(Feedback<'_>),
+) -> Result<bool, String> {
+    let mut sent_pcm = false;
+    let mut last_frame = Instant::now();
+    loop {
+        if start.elapsed() >= budget {
+            return Err(TASK_TIMEOUT.into());
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(true);
+        }
+        let next = source()?;
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(true);
+        }
+        match next {
+            Some(pcm) if !pcm.is_empty() => {
+                c.send_audio(&pcm)?;
+                sent_pcm = true;
+            }
+            Some(_) => {}
+            None => {
+                if !sent_pcm {
+                    return Err("no microphone audio received".into());
+                }
+                c.send_audio_end()?;
+                return Ok(false);
+            }
+        }
+        if let Some(event) = c.pump(Duration::ZERO)? {
+            if c.stopped() {
+                return Ok(true);
+            }
+            event_feedback(c, &event, feedback);
+            if let Some(outcome) = task_outcome(&event) {
+                return outcome.map(|()| true);
+            }
+        }
+        if last_frame.elapsed() >= frame_interval(c) {
+            refresh_frame(c, feedback)?;
+            last_frame = Instant::now();
+        }
+    }
+}
+
+fn wait_for_task_feedback<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    feedback: &mut impl FnMut(Feedback<'_>),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -413,25 +611,19 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        match event {
-            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
-            },
-            // The brain refused the request before any task existed: no task
-            // will ever end, so stop now with its words instead of waiting
-            // out --seconds and saying "timed out".
-            Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => return Err(e.message),
-            _ => {}
+        if let Some(event) = event {
+            event_feedback(c, &event, feedback);
+            if let Some(outcome) = task_outcome(&event) {
+                return outcome;
+            }
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
-            c.capture_once()?;
+        if now.saturating_sub(last_frame) >= frame_interval(c) {
+            refresh_frame(c, feedback)?;
             last_frame = elapsed();
         }
     }
@@ -607,7 +799,7 @@ mod tests {
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
-                            ev::INPUT_TEXT_APPEND => {
+                            ev::INPUT_TEXT_APPEND | ev::INPUT_AUDIO_END => {
                                 let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
                                 Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
                             }
@@ -726,6 +918,117 @@ mod tests {
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn voice_source_stays_closed_until_consent_and_streams_distinct_audio_chunks() {
+        use std::cell::Cell;
+        let path = consent_file("voice");
+        let mut created = anthropic_brain();
+        created["stt"] = "whisper-local".into();
+        created["voice_local"] = true.into();
+        let connect = |url: &str| parse_args(&s(&["--brain", url, "--seconds", "5"])).unwrap();
+        let (url, brain) = stub_brain(created.clone());
+        let (hooks, asked) = real_hooks(&path, &[None]);
+        let calls = Cell::new(0);
+        let mut source = || {
+            calls.set(calls.get() + 1);
+            Ok(Some(vec![0, 0]))
+        };
+        let result = run_with_feedback_audio(
+            "test",
+            &connect(&url),
+            fakes::backends(None).0,
+            hooks,
+            |_| {},
+            |_| {},
+            Some(&mut source),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(brain.join().unwrap().frames, 0);
+        assert!(asked.borrow()[0].contains("microphone audio"));
+        // The actual runner/loopback WebSocket, simulated hardware source.
+        let (url, brain) = stub_brain(created);
+        let (hooks, _) = real_hooks(&path, &[Some("yes")]);
+        let mut chunks = [Some(vec![]), Some(vec![0, 0]), Some(vec![1, 0]), None].into_iter();
+        let mut source = || Ok(chunks.next().unwrap_or(None));
+        let seen = Cell::new(false);
+        run_with_feedback_audio(
+            "test",
+            &connect(&url),
+            fakes::backends(None).0,
+            hooks,
+            |_| {},
+            |event| {
+                if matches!(event, Feedback::Brain(BrainEvent::TaskUpdated(_))) {
+                    seen.set(true);
+                }
+            },
+            Some(&mut source),
+        )
+        .unwrap();
+        let got = brain.join().unwrap();
+        assert!(seen.get(), "GUI received task event");
+        assert!(got.frames >= 3, "one screen + two audio frames");
+        assert!(got.kinds.contains(&crate::protocol::ev::INPUT_AUDIO_END.to_string()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn stop_after_one_audio_chunk_does_not_commit_recording() {
+        use crate::protocol::{encode, ev};
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::{Incoming, mem_pair};
+        use std::cell::Cell;
+        let (transport, mut brain) = mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+        brain
+            .send_text(encode(
+                ev::SESSION_CREATED,
+                Some("s_1"),
+                0.0,
+                1,
+                &serde_json::json!({"session":"s_1","brain":"test"}),
+            ))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        assert!(matches!(brain.recv(Duration::ZERO).unwrap(), Some(Incoming::Text(_))));
+        let stop = std::rc::Rc::new(Cell::new(false));
+        let marker = stop.clone();
+        c.set_user_monitor(Box::new(move || {
+            if marker.get() {
+                vec![UserEvent {
+                    kind: UserEventKind::Stop,
+                    tag: 0,
+                    t: 1.0,
+                }]
+            } else {
+                vec![]
+            }
+        }));
+        let mut n = 0;
+        let mut source = || {
+            n += 1;
+            if n == 2 {
+                stop.set(true);
+            }
+            Ok(Some(vec![0, 0]))
+        };
+        assert!(stream_recording(&mut c, Duration::from_secs(2), Instant::now(), &mut source, &mut |_| {}).unwrap());
+        assert!(c.stopped());
+        let Some(Incoming::Binary(packet)) = brain.recv(Duration::ZERO).unwrap() else {
+            panic!("expected audio")
+        };
+        assert_eq!(
+            crate::media::decode(&packet).unwrap().0,
+            crate::media::MediaKind::AudioIn
+        );
+        let Some(Incoming::Text(nack)) = brain.recv(Duration::ZERO).unwrap() else {
+            panic!("expected nack")
+        };
+        assert!(nack.contains(ev::INPUT_NACK));
+        assert!(brain.recv(Duration::ZERO).unwrap().is_none(), "no committed audio.end");
     }
 
     #[test]

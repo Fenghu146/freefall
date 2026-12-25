@@ -8,6 +8,7 @@
 //! capture border around what is being shared for the whole run: the
 //! system's own live indicator, next to the client's disclosure line.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,6 +58,10 @@ struct D3d {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     winrt: IDirect3DDevice,
+    /// Reuse one GPU staging texture while its full D3D descriptor matches.
+    /// WGC still has its own free-threaded pool; only our readback thread
+    /// borrows this slot. CopyResource overwrites it before each Map.
+    staging: RefCell<Option<(D3D11_TEXTURE2D_DESC, ID3D11Texture2D)>>,
 }
 
 impl D3d {
@@ -91,7 +96,12 @@ impl D3d {
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .and_then(|i| i.cast())
             .map_err(err("WinRT device"))?;
-        Ok(D3d { device, context, winrt })
+        Ok(D3d {
+            device,
+            context,
+            winrt,
+            staging: RefCell::new(None),
+        })
     }
 
     fn read(&self, texture: &ID3D11Texture2D, size: SizeInt32) -> Result<Bgra, String> {
@@ -104,15 +114,19 @@ impl D3d {
             desc.BindFlags = 0;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
             desc.MiscFlags = 0;
-            let mut staging: Option<ID3D11Texture2D> = None;
-            self.device
-                .CreateTexture2D(&desc, None, Some(&mut staging))
-                .map_err(err("staging texture"))?;
-            let staging = staging.ok_or("capture: no staging texture")?;
-            self.context.CopyResource(&staging, texture);
+            let mut cache = self.staging.borrow_mut();
+            if cache.as_ref().is_none_or(|(d, _)| *d != desc) {
+                let mut staging: Option<ID3D11Texture2D> = None;
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut staging))
+                    .map_err(err("staging texture"))?;
+                *cache = Some((desc, staging.ok_or("capture: no staging texture")?));
+            }
+            let (_, staging) = cache.as_ref().expect("staging initialized");
+            self.context.CopyResource(staging, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(err("map"))?;
             let w = (size.Width.max(1) as u32).min(desc.Width);
             let h = (size.Height.max(1) as u32).min(desc.Height);
@@ -127,7 +141,7 @@ impl D3d {
                 let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, len);
                 Bgra::from_rows(w, h, pitch, bytes)
             };
-            self.context.Unmap(&staging, 0);
+            self.context.Unmap(staging, 0);
             img
         }
     }
@@ -362,10 +376,12 @@ impl WinCapture {
     /// The session calls this at the top of every capture cycle, so
     /// bounds, the display list and the frame crop can never disagree
     /// with live window/input coordinates. Cheap (EnumDisplayMonitors
-    /// only); a failed enumeration keeps the last known layout.
+    /// only); if no monitor remains visible, drop stale geometry and streams.
     fn refresh_layout(&mut self) {
         let fresh = monitors();
         if fresh.is_empty() {
+            self.streams.clear();
+            self.monitors.clear();
             return;
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
@@ -425,6 +441,11 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 }
 
 impl Capture for WinCapture {
+    fn suspend(&mut self) {
+        self.streams.clear();
+        *self.d3d.staging.borrow_mut() = None;
+    }
+
     fn refresh(&mut self) {
         self.refresh_layout();
     }

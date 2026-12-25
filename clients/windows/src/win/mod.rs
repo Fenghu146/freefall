@@ -3,10 +3,12 @@
 
 pub mod ax;
 pub mod capture;
+pub mod hud;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod probe;
+pub mod voice;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;

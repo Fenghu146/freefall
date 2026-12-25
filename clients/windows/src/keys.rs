@@ -449,6 +449,25 @@ pub fn drive(
     sleep: &mut dyn FnMut(u64),
     pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
 ) -> Result<(), String> {
+    drive_guarded(events, screen, layout, held, send, sleep, pause, &mut |_, _| Ok(()))
+}
+
+pub type BatchGuard<'a> = dyn FnMut(&[PlannedEvent], &Held) -> Result<(), String> + 'a;
+
+/// Like `drive`, with a pre-send guard for each actual batch (including
+/// the first), and a guard every 20ms during non-typing sleeps. A guard
+/// failure releases only input already held; it never moves the pointer.
+#[allow(clippy::too_many_arguments)]
+pub fn drive_guarded(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    held: &mut Held,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    sleep: &mut dyn FnMut(u64),
+    pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
+    guard: &mut BatchGuard<'_>,
+) -> Result<(), String> {
     let (paced, gaps) = pace_typing(events);
     let events = &paced[..];
     let per_event: Vec<Vec<Record>> = events
@@ -458,9 +477,20 @@ pub fn drive(
     let mut i = 0;
     while i < events.len() {
         if let PlannedEvent::Sleep { ms } = events[i] {
-            if !gaps[i] {
-                sleep(ms);
-            } else if let Err(e) = pause(ms, held) {
+            let allowed = if gaps[i] {
+                pause(ms, held)
+            } else {
+                let mut result = guard(&[], held);
+                let mut remaining = ms;
+                while remaining > 0 && result.is_ok() {
+                    let step = remaining.min(20);
+                    sleep(step);
+                    remaining -= step;
+                    result = guard(&[], held);
+                }
+                result
+            };
+            if let Err(e) = allowed {
                 let release = release_records(held, screen, layout);
                 held.clear();
                 if !release.is_empty() {
@@ -474,6 +504,14 @@ pub fn drive(
         let end = (i..events.len())
             .find(|&k| matches!(events[k], PlannedEvent::Sleep { .. }))
             .unwrap_or(events.len());
+        if let Err(e) = guard(&events[i..end], held) {
+            let release = release_records(held, screen, layout);
+            held.clear();
+            if !release.is_empty() {
+                send(&release);
+            }
+            return Err(e);
+        }
         let batch: Vec<Record> = per_event[i..end].iter().flatten().cloned().collect();
         let sent = if batch.is_empty() {
             0
@@ -1486,6 +1524,50 @@ mod tests {
         let (r, typed) = run(false);
         assert!(r.unwrap_err().starts_with("off_target_window"));
         assert_eq!(typed, 2, "N and o; the check after o sees Start and stops the rest");
+    }
+
+    #[test]
+    fn guarded_drive_does_not_post_after_stop_during_wait_and_releases_without_warp() {
+        use std::cell::Cell;
+        let stopped = Cell::new(false);
+        let mut held = Held::default();
+        let mut batches = Vec::new();
+        let mut elapsed = 0;
+        let result = drive_guarded(
+            &[
+                PlannedEvent::MouseMove { x: 50.0, y: 70.0 },
+                PlannedEvent::MouseDown {
+                    button: freefall_client_core::lines::Button::Left,
+                },
+                PlannedEvent::Sleep { ms: 1000 },
+                PlannedEvent::MouseMove { x: 300.0, y: 400.0 },
+            ],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |r| {
+                batches.push(r.to_vec());
+                r.len()
+            },
+            &mut |ms| {
+                elapsed += ms;
+                stopped.set(true);
+            },
+            &mut |_, _| Ok(()),
+            &mut |_, _| {
+                if stopped.get() {
+                    Err("local stop".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "local stop");
+        assert_eq!(elapsed, 20);
+        assert!(held.is_empty());
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[1].len(), 1);
+        assert!(matches!(batches[1][0], Record::Mouse { flags, .. } if flags == 0x0004));
     }
 
     #[test]

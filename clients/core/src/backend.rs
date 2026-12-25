@@ -17,6 +17,10 @@ pub struct Frame {
 }
 
 pub trait Capture {
+    /// Release any open native screen streams when a requested scope becomes
+    /// unavailable or the user stops. Backends without a persistent stream
+    /// need no additional work.
+    fn suspend(&mut self) {}
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
     /// coordinates (X11) or cannot change (portal snapshots). The session

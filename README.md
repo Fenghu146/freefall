@@ -24,6 +24,8 @@
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+**This fork: Windows native GUI migration preview.** For development, model/permission boundaries, and the real Windows acceptance plan, see the [Windows guide](clients/windows/README.md) and [中文架构与调优说明](docs/freefall-windows-design-zh.md). Existing upstream release links below are not builds of this migration branch.
+
 > **Official links**
 > - Website: [freefall.run](https://freefall.run), the only Freefall website we own.
 > - Code: [https://github.com/walidboulanouar/freefall](https://github.com/walidboulanouar/freefall). Downloads: only from its [Releases page](https://github.com/walidboulanouar/freefall/releases).

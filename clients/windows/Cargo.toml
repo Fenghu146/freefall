@@ -11,6 +11,10 @@ publish.workspace = true
 name = "freefall-windows"
 path = "src/main.rs"
 
+[[bin]]
+name = "freefall-gui"
+path = "src/bin/gui.rs"
+
 # Win32 test target for the end-to-end test on windows-latest: a window with
 # a text field, a password field and a button. On other OSes it only says so.
 [[bin]]

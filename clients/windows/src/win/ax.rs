@@ -18,18 +18,18 @@ use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
-use super::probe;
+use super::{monitor, probe};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -82,8 +82,16 @@ impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                .map_err(err("CUIAutomation"))?;
+            // Avoid the default 20-second UIA transaction timeout against
+            // a hung application. This does not cancel a COM call already
+            // executing; Stop is checked again before any pattern action.
+            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                let _ = uia2.SetConnectionTimeout(2_000);
+                let _ = uia2.SetTransactionTimeout(2_000);
+            }
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -107,7 +115,16 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        depth: usize,
+        target: TargetBinding,
+    ) -> Result<UiaElement, String> {
+        if monitor::stop_requested() {
+            return Err("interrupted: local stop".into());
+        }
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -138,12 +155,19 @@ impl WinAx {
             };
             self.store.push(e.clone());
             if uia::reads_value(control_type, is_password, under_password)
+                && out.process_id == target.pid
+                && e.CurrentProcessId().is_ok_and(|pid| pid as u32 == target.pid)
+                && probe::start_time(target.pid) == Some(target.start_time)
+                && !e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 && let Ok(v) = p.CurrentValue()
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
+            if out.process_id == target.pid
+                && !is_password
+                && !under_password
+                && depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
                 && let Ok(children) = e.GetCachedChildren()
             {
@@ -153,7 +177,7 @@ impl WinAx {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                        let child = self.read(&c, under_password || is_password, depth + 1, target)?;
                         out.children.push(child);
                     }
                 }
@@ -226,7 +250,7 @@ impl Accessibility for WinAx {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, 0, target)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
@@ -247,7 +271,21 @@ impl Accessibility for WinAx {
             .ok_or("stale_target")?
             .clone();
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
+        if monitor::stop_requested() {
+            return Err("interrupted: local stop".into());
+        }
         let mut e = found;
+        // Cache was created on an earlier screen. Re-read owning process,
+        // enabled state and password classification before even reading value.
+        unsafe {
+            if live.CurrentProcessId().map(|p| p as u32).ok() != Some(target.pid)
+                || start(target.pid) != Some(target.start_time)
+                || !live.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false)
+            {
+                return Err("stale_target".into());
+            }
+            e.is_password |= live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+        }
         e.patterns = Self::patterns(&live);
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
@@ -268,6 +306,14 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // Defense in depth: no future pure planner change may make
+        // SetFocus reachable from Background. The user keeps keyboard focus.
+        if self.background && matches!(act, UiaAct::Focus) {
+            return Err("background_focus: focusing would steal the foreground in Background mode".into());
+        }
+        if monitor::stop_requested() {
+            return Err("interrupted: local stop".into());
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
