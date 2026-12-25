@@ -445,9 +445,16 @@ impl Readback {
     }
 }
 
-fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
-    // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
-    unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
+fn post(h: HWND, target: TargetBinding, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
+    // A cached focused HWND can be destroyed or reused while a long line is
+    // posted. Recheck ownership each time, not only at the first character.
+    if !owned_by(h, target) {
+        return Err("off_target_window".into());
+    }
+    // SAFETY: PostMessageW copies the values; the destination belongs to the bound instance.
+    unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(|e| {
+        format!("input: Windows refused a message to the target ({e}); Protected/elevated windows may not accept input. Freefall does not elevate.")
+    })
 }
 
 impl WinInput {
@@ -524,6 +531,9 @@ impl WinInput {
     }
 
     fn background(&mut self, events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
+        if monitor::stop_requested() {
+            return Err("interrupted: local stop or input monitor unavailable".into());
+        }
         let msgs = background::messages(events)?;
         let expected = background::readback_target(events);
         let has_unicode = background::has_unicode_text(events);
@@ -544,7 +554,26 @@ impl WinInput {
             readback = self.begin_readback(h, target);
         }
 
+        // A running typed line may take longer than the session's outer
+        // poll. Stop is checked before every post; ups for an already
+        // posted press are cleanup, not a new press.
+        let mut halted = false;
         for m in msgs {
+            if monitor::stop_requested() {
+                halted = true;
+                if !matches!(
+                    m,
+                    Msg::Mouse {
+                        msg: background::WM_LBUTTONUP | background::WM_RBUTTONUP | background::WM_MBUTTONUP,
+                        ..
+                    } | Msg::Key {
+                        msg: background::WM_KEYUP,
+                        ..
+                    }
+                ) {
+                    break;
+                }
+            }
             match m {
                 Msg::Mouse { msg, x, y, wparam } => {
                     let screen = POINT {
@@ -567,10 +596,11 @@ impl WinInput {
                     }
                     let mut client = screen;
                     // SAFETY: valid window and out pointer.
-                    unsafe {
-                        let _ = ScreenToClient(h, &mut client);
+                    if !unsafe { ScreenToClient(h, &mut client) }.as_bool() {
+                        return Err("off_target_window: cannot map point to target client area".into());
                     }
-                    post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                    let point = background::checked_point_lparam(client.x, client.y)?;
+                    post(h, target, msg, wparam, point)?;
                 }
                 Msg::Wheel { msg, x, y, delta } => {
                     let screen = POINT {
@@ -584,9 +614,10 @@ impl WinInput {
                     }
                     post(
                         h,
+                        target,
                         msg,
                         ((delta as u16) as usize) << 16,
-                        background::point_lparam(screen.x, screen.y),
+                        background::checked_point_lparam(screen.x, screen.y)?,
                     )?;
                 }
                 Msg::Key { msg, vk } => {
@@ -594,16 +625,29 @@ impl WinInput {
                     // SAFETY: a pure mapping call.
                     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                     let extended = keys::EXTENDED_VKS.contains(&vk);
-                    post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+                    post(h, target, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
                 }
                 Msg::Char { unit } => {
                     let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, true)?;
-                    post(h, background::WM_CHAR, unit as usize, 1)?;
+                    post(h, target, background::WM_CHAR, unit as usize, 1)?;
                 }
-                Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+                Msg::Sleep { ms } => {
+                    let mut remaining = ms;
+                    while remaining != 0 {
+                        if monitor::stop_requested() {
+                            return Err("interrupted: local stop".into());
+                        }
+                        let step = remaining.min(20);
+                        std::thread::sleep(Duration::from_millis(step));
+                        remaining -= step;
+                    }
+                }
             }
         }
 
+        if halted || monitor::stop_requested() {
+            return Err("interrupted: local stop".into());
+        }
         if let Some(h) = clicked_now {
             self.last_clicked = Some((target, h));
         }
@@ -611,10 +655,19 @@ impl WinInput {
             background::verify_typed(
                 &rb.before,
                 expected,
-                &mut || rb.read_after(uia, target),
-                &mut || rb.thread_answers(),
+                &mut || {
+                    if monitor::stop_requested() {
+                        None
+                    } else {
+                        rb.read_after(uia, target)
+                    }
+                },
+                &mut || !monitor::stop_requested() && rb.thread_answers(),
                 &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
             )?;
+        }
+        if monitor::stop_requested() {
+            return Err("interrupted: local stop".into());
         }
         Ok("pid-events")
     }
@@ -731,6 +784,7 @@ impl WinInput {
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
         let user_input = monitor::user_input_count;
+        let generation = user_input();
         // SAFETY: GetAsyncKeyState only reads key state.
         let modifiers =
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
@@ -743,7 +797,7 @@ impl WinInput {
         if after_start {
             watch = watch.after_start_key(&is_start);
         }
-        let driven = keys::drive(
+        let driven = keys::drive_guarded(
             events,
             screen,
             &layout_fn(layout),
@@ -753,6 +807,33 @@ impl WinInput {
             &mut |ms, held| {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
+            },
+            &mut |batch, held| {
+                if monitor::stop_requested() || user_input() != generation {
+                    return Err("interrupted: user took control or requested Stop".into());
+                }
+                modifiers(held)?;
+                if let Some(target) = target {
+                    let mut cursor = POINT::default();
+                    // SAFETY: read current pointer/focus just before each SendInput batch.
+                    let (cursor, front) = unsafe {
+                        GetCursorPos(&mut cursor).map_err(err("cursor"))?;
+                        (cursor, GetForegroundWindow())
+                    };
+                    let hit = |x: f64, y: f64| {
+                        owned_by(
+                            unsafe {
+                                WindowFromPoint(POINT {
+                                    x: x.floor() as i32,
+                                    y: y.floor() as i32,
+                                })
+                            },
+                            target,
+                        )
+                    };
+                    keys::require_on_target(batch, (cursor.x as f64, cursor.y as f64), &hit, owned_by(front, target))?;
+                }
+                Ok(())
             },
         );
         self.held_layout.after_batch(&self.held, layout);
@@ -794,7 +875,10 @@ impl Input for WinInput {
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        // Do not move a real user's pointer during teardown. Guide and
+        // Background never post HID; Drive alone can finish a mouse-up at
+        // the current point (any already in-flight drag cannot be undone).
+        self.release_with(keys::release_records)
     }
 }
 

@@ -55,7 +55,11 @@ impl KillSwitch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserEventKind {
-    KeyDown { escape: bool },
+    /// Explicit local stop button or loss of a safety monitor.
+    Stop,
+    KeyDown {
+        escape: bool,
+    },
     KeyUp,
     MouseDown,
     MouseUp,
@@ -94,6 +98,10 @@ impl InputArbiter {
         }
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
+        if e.kind == UserEventKind::Stop {
+            self.kill.trigger("local stop");
+            return Decision::KillAll;
+        }
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
         }
@@ -121,6 +129,7 @@ impl InputArbiter {
                     Decision::Ignore
                 }
             }
+            UserEventKind::Stop => Decision::KillAll, // handled before busy-mode logic
             UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
         }
     }
@@ -176,6 +185,23 @@ mod tests {
         assert_eq!(a.observe(key(true, 0.0), false), Decision::Ignore);
         assert_eq!(a.observe(key(true, 1.5), false), Decision::Ignore); // too slow: starts again
         assert_eq!(a.observe(key(true, 2.2), true), Decision::KillAll);
+        assert!(a.kill.stopped());
+    }
+
+    #[test]
+    fn explicit_stop_kills_even_when_idle_or_in_guide() {
+        let mut a = InputArbiter::new();
+        assert_eq!(
+            a.observe(
+                UserEvent {
+                    kind: UserEventKind::Stop,
+                    tag: 0,
+                    t: 1.0
+                },
+                false
+            ),
+            Decision::KillAll
+        );
         assert!(a.kill.stopped());
     }
 

@@ -182,6 +182,16 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+/// Win32 packs mouse/wheel coordinates in signed 16-bit words. Refuse a
+/// point that cannot be represented instead of silently wrapping it to a
+/// different button on an enormous or offset virtual desktop.
+pub fn checked_point_lparam(x: i32, y: i32) -> Result<isize, String> {
+    if i16::try_from(x).is_err() || i16::try_from(y).is_err() {
+        return Err("off_target_window: point outside the Win32 message coordinate range".into());
+    }
+    Ok(point_lparam(x, y))
+}
+
 /// The target control's text before background typing (public #1155), read only when
 /// UI Automation exposes a non-password text control.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +328,13 @@ pub fn verify_typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_coordinates_never_wrap() {
+        assert_eq!(checked_point_lparam(-32768, 32767), Ok(point_lparam(-32768, 32767)));
+        assert!(checked_point_lparam(-32769, 10).is_err());
+        assert!(checked_point_lparam(10, 32768).is_err());
+    }
 
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {

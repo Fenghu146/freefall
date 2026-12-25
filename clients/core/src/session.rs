@@ -175,7 +175,11 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    /// Last transmitted encoded image and its geometry. Windows polls the
+    /// latest WGC slot at 4 Hz, suppressing identical pixels until heartbeat.
+    last_sent_frame: Option<(Instant, Mapping, Vec<u8>)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -218,7 +222,9 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
+            last_sent_frame: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -245,6 +251,10 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    pub fn stop_reason(&self) -> &str {
+        self.arbiter.kill.reason().unwrap_or("local stop")
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -305,49 +315,93 @@ impl<T: Transport> Client<T> {
         }
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
-        let Some(expected) = expected else {
-            while Instant::now() < deadline {
-                let event = self.pump(deadline - Instant::now()).map_err(another_freefall)?;
-                if let Some(BrainEvent::SessionCreated(c)) = event {
-                    return Ok(c);
-                }
-            }
-            return Err("no session.created from the brain".into());
-        };
-        // Until the brain proves the token, nothing it sends is acted on:
-        // only session.created is read and every other event is dropped (no
-        // command runs, no element table or confirmation reply goes out), as
-        // in the Mac app. A brain started with a token closes a session that
-        // does not prove it; one that does not answer is no more ours.
+        // Until the session handshake is complete, nothing the brain sends
+        // is acted on, even if the endpoint was user-configured and has no
+        // owner token. A command before the consent prompt must not execute.
         while Instant::now() < deadline {
             let text = match self.t.recv(deadline - Instant::now()) {
                 Ok(None) | Ok(Some(Incoming::Binary(_))) => continue,
                 Ok(Some(Incoming::Text(t))) => t,
                 Ok(Some(Incoming::Closed)) => {
                     let why = closed(self.t.close_reason());
-                    return Err(another_freefall(format!("{NOT_OURS} ({why})")));
+                    return Err(another_freefall(if expected.is_some() {
+                        format!("{NOT_OURS} ({why})")
+                    } else {
+                        why
+                    }));
                 }
-                Err(e) => return Err(format!("{NOT_OURS} ({e})")),
+                Err(e) => {
+                    return Err(another_freefall(if expected.is_some() {
+                        format!("{NOT_OURS} ({e})")
+                    } else {
+                        e
+                    }));
+                }
             };
             let Ok(BrainEvent::SessionCreated(c)) = BrainEvent::parse(&text) else {
                 continue;
             };
-            if !c.owner_proof.as_deref().is_some_and(|p| owner::matches(p, &expected)) {
+            if let Some(expected) = expected.as_ref()
+                && !c.owner_proof.as_deref().is_some_and(|p| owner::matches(p, expected))
+            {
                 return Err(NOT_OURS.into());
             }
             self.handle(&BrainEvent::SessionCreated(c.clone()))?;
             return Ok(c);
         }
-        Err(format!("{NOT_OURS} (no session.created from the brain)"))
+        Err(if expected.is_some() {
+            format!("{NOT_OURS} (no session.created from the brain)")
+        } else {
+            "no session.created from the brain".into()
+        })
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send an already-authorized native microphone chunk, using the existing
+    /// binary PCM16 24 kHz mono protocol. No audio is sent by a stopped client.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || self.session.is_none() {
+            return Err("no active session for speech".into());
+        }
+        if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > 24_000 * 2 {
+            return Err("invalid PCM16 chunk".into());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))
+    }
+
+    /// Commit a deliberate stop of the push-to-talk recording. Cancelling a
+    /// recording instead closes the session, without submitting speech.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        if self.stopped || self.session.is_none() {
+            return Err("no active session for speech".into());
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture_frame(false)
+    }
+
+    /// Adaptive Windows polling: compare the exact encoded JPEG after the
+    /// same privacy masking/cropping as a real send. Identical pixels and
+    /// geometry can wait until the one-second heartbeat; changed images
+    /// are sent at the caller's cadence. Frames stay bounded (one retained
+    /// JPEG for comparison plus the mapping ring).
+    pub fn capture_if_changed(&mut self) -> Result<bool, String> {
+        self.capture_frame(true)
+    }
+
+    fn capture_frame(&mut self, gate: bool) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -360,6 +414,8 @@ impl<T: Transport> Client<T> {
         let mut plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
+                self.b.capture.suspend();
+                self.last_sent_frame = None;
                 self.log.push(format!("no frame: {why:?}"));
                 return Ok(false);
             }
@@ -376,14 +432,39 @@ impl<T: Transport> Client<T> {
         // was posted before this instant and none during the grab.
         let captured = self.now();
         let frame = self.b.capture.grab(display, &plan)?;
+        // The OS may take time to return a frame. If the user pressed Stop
+        // while capture was blocked, discard the frame before any upload.
+        self.poll_user()?;
+        if self.stopped {
+            return Ok(false);
+        }
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
+            self.b.capture.suspend();
+            self.last_sent_frame = None;
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        let size = [frame.width, frame.height];
+        let mapping = Mapping {
+            region: plan.region,
+            frame: size,
+        };
+        let same = self
+            .last_sent_frame
+            .as_ref()
+            .is_some_and(|(_, m, bytes)| *m == mapping && bytes == &frame.jpeg);
+        if gate
+            && same
+            && self
+                .last_sent_frame
+                .as_ref()
+                .is_some_and(|(at, _, _)| at.elapsed() < Duration::from_secs(1))
+        {
+            return Ok(false);
+        }
         self.seq += 1;
         let seq = self.seq;
-        let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
@@ -393,19 +474,16 @@ impl<T: Transport> Client<T> {
             height: frame.height,
             display,
             scale: frame.width as f64 / plan.region[2],
-            changed_rect: None,
+            // Empty rect is a heartbeat with identical pixels. When a
+            // change is detected but not spatially localized, omit the rect.
+            changed_rect: (gate && same).then(Vec::new),
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
-            seq,
-            Mapping {
-                region: plan.region,
-                frame: size,
-            },
-        ));
+        self.frames.push_back((seq, mapping));
+        self.last_sent_frame = Some((Instant::now(), mapping, frame.jpeg));
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
@@ -417,6 +495,12 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        // UIA may wait for a busy target. Check the local Stop after this
+        // blocking call and discard freshly read document data if cancelled.
+        self.poll_user()?;
+        if self.stopped {
+            return Ok(());
+        }
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -514,6 +598,10 @@ impl<T: Transport> Client<T> {
                     }
                     _ => (Vec::new(), None),
                 };
+                self.poll_user()?;
+                if self.stopped {
+                    return Ok(());
+                }
                 let app = match &self.cfg.scope {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
                     CaptureScope::FullScreen { .. } => None,
@@ -528,7 +616,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::InkDraw(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -588,6 +676,80 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// The selected scope's actual current physical region. A display layout
+    /// or Private-window move after a model saw its frame must never silently
+    /// map a coordinate to the old location.
+    fn current_region(&mut self) -> Option<[f64; 4]> {
+        self.b.capture.refresh();
+        let display = self.cfg.scope.display();
+        let bounds = self.b.capture.display_bounds(display)?;
+        let windows = self.b.capture.windows();
+        privacy::plan_capture(&self.cfg.scope, bounds, &windows)
+            .ok()
+            .map(|p| p.region)
+    }
+
+    fn valid_mapping(&mut self, seq: u32) -> Option<Mapping> {
+        let m = self.frames.iter().find(|(s, _)| *s == seq)?.1;
+        if self.cfg.platform.as_deref() == Some("windows") && self.current_region()? != m.region {
+            return None;
+        }
+        Some(m)
+    }
+
+    /// Resolve an explicitly framed point for a passive Windows marker.
+    /// Reject raw screen/global coordinates and never use a click as a
+    /// substitute. Point instructions sent to the model's separate pointer
+    /// lane (no coordinates) are not a marker.
+    pub fn guide_point(&mut self, cmd: &WireCommand) -> Option<(f64, f64)> {
+        if self.stopped || cmd.mode.is_some_and(|m| m != self.cfg.mode) {
+            return None;
+        }
+        let mut args = cmd.line.split_whitespace();
+        if !args.next()?.eq_ignore_ascii_case("point") {
+            return None;
+        }
+        let x: i64 = args.next()?.parse().ok()?;
+        let y: i64 = args.next()?.parse().ok()?;
+        let seq = cmd.frame_seq.or(cmd.seq)?;
+        if cmd
+            .target
+            .and_then(|t| t.display)
+            .is_some_and(|d| d != self.cfg.scope.display())
+        {
+            return None;
+        }
+        self.valid_mapping(seq)?.to_global(x, y).ok()
+    }
+
+    /// Legacy ink carries no frame reference in protocol v1. As on macOS,
+    /// use the current retained screenshot, but only if the complete rect
+    /// is on it and its capture region is still current. Visual feedback
+    /// only: this never passes a point to native input.
+    pub fn ink_point(&mut self, ink: &InkDraw) -> Option<(f64, f64)> {
+        if self.stopped || !matches!(ink.shape.as_str(), "circle" | "rect") {
+            return None;
+        }
+        let seq = self.frames.back()?.0;
+        let m = self.valid_mapping(seq)?;
+        let x = ink.params.get("x")?.as_f64()?;
+        let y = ink.params.get("y")?.as_f64()?;
+        let w = ink.params.get("w")?.as_f64()?;
+        let h = ink.params.get("h")?.as_f64()?;
+        if ![x, y, w, h].into_iter().all(f64::is_finite)
+            || x < 0.0
+            || y < 0.0
+            || w <= 0.0
+            || h <= 0.0
+            || x + w > f64::from(m.frame[0])
+            || y + h > f64::from(m.frame[1])
+        {
+            return None;
+        }
+        m.to_global((x + w / 2.0).floor() as i64, (y + h / 2.0).floor() as i64)
+            .ok()
+    }
+
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
@@ -614,12 +776,7 @@ impl<T: Transport> Client<T> {
         }
         let mapping = if plan::needs_mapping(&line) {
             let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-            let mapping = self
-                .frames
-                .iter()
-                .find(|(s, _)| *s == seq)
-                .map(|(_, m)| *m)
-                .ok_or("no_frame_mapping")?;
+            let mapping = self.valid_mapping(seq).ok_or("no_frame_mapping")?;
             Some(mapping)
         } else {
             None
@@ -767,7 +924,7 @@ impl<T: Transport> Client<T> {
         let mut strongest = Decision::Ignore;
         for e in events {
             match self.on_user_event(e)? {
-                Decision::KillAll => strongest = Decision::KillAll,
+                Decision::KillAll => return Ok(Decision::KillAll),
                 Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
                 _ => {}
             }
@@ -903,6 +1060,8 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.b.capture.suspend();
+                self.last_sent_frame = None;
                 NackScope::Escape
             }
         };
@@ -960,6 +1119,42 @@ impl<T: Transport> Drop for Client<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_wire_uses_existing_media_and_explicit_end() {
+        let (tx, mut rx) = crate::transport::mem_pair();
+        let (backends, _) = crate::fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("freefall-windows"), tx, backends);
+        assert!(c.send_audio(&[1, 2]).is_err());
+        assert!(c.send_audio_end().is_err());
+        c.session = Some("test-session".into());
+        assert!(c.send_audio(&[1]).is_err());
+        assert!(c.send_audio(&[]).is_err());
+        c.send_audio(&[1, 2, 3, 4]).unwrap();
+        let Some(Incoming::Binary(bytes)) = rx.recv(Duration::ZERO).unwrap() else {
+            panic!("expected PCM16 binary media")
+        };
+        let (kind, _, seq, bytes) = media::decode(&bytes).unwrap();
+        assert_eq!(kind, MediaKind::AudioIn);
+        assert_eq!(seq, 1);
+        assert_eq!(bytes, &[1, 2, 3, 4]);
+        c.send_audio(&[5, 6]).unwrap();
+        let Some(Incoming::Binary(second)) = rx.recv(Duration::ZERO).unwrap() else {
+            panic!("expected second audio chunk")
+        };
+        assert_eq!(media::decode(&second).unwrap().2, 2);
+        c.send_audio_end().unwrap();
+        let Some(Incoming::Text(end)) = rx.recv(Duration::ZERO).unwrap() else {
+            panic!("expected audio end")
+        };
+        let end: Value = serde_json::from_str(&end).unwrap();
+        assert_eq!(end["type"], ev::INPUT_AUDIO_END);
+        assert_eq!(end["data"], json!({}));
+        c.stopped = true;
+        assert!(c.send_audio(&[5, 6]).is_err());
+        assert!(c.send_audio_end().is_err());
+        assert!(rx.recv(Duration::ZERO).unwrap().is_none());
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

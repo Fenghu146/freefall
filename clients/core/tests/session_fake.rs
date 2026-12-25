@@ -1576,3 +1576,72 @@ fn pointer_lines_on_an_expired_frame_fail_closed() {
     );
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");
 }
+
+#[test]
+fn unowned_brain_cannot_post_input_before_created_or_consent() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(Some(APP));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.confirm = ConfirmPolicy::Approve;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "Fixture".into(),
+    };
+    let mut b = Brain(brain_end);
+    b.say(
+        ev::COMMANDS,
+        json!({"cmds":[{"cmd_id":"bad","line":"press tab","mode":"background"}]}),
+    );
+    b.say(
+        ev::CONFIRM_REQUEST,
+        json!({"confirm_id":"bad","summary":"send it","countdown_s":2}),
+    );
+    b.say(ev::AX_QUERY, json!({"query_id":"bad"}));
+    b.say(ev::SESSION_CREATED, json!({"session":"s_1","brain":"fixture"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(T).unwrap();
+    b.expect(ev::SESSION_CREATE);
+    assert!(b.idle(), "nothing except session.create may leave before consent");
+    assert!(h.posted.borrow().is_empty());
+    assert!(h.ax_reads.borrow().is_empty());
+}
+
+#[test]
+fn explicit_stop_before_capture_upload_discards_frame() {
+    let (mut c, mut b, h) = session(Mode::Guide, false);
+    c.set_user_monitor(Box::new(|| {
+        vec![UserEvent {
+            kind: UserEventKind::Stop,
+            tag: 0,
+            t: 1.0,
+        }]
+    }));
+    assert!(!c.capture_once().unwrap());
+    assert!(c.stopped());
+    assert_eq!(b.expect(ev::INPUT_NACK)["scope"], "escape");
+    assert!(b.idle());
+    assert_eq!(h.posted.borrow().len(), 0);
+}
+
+#[test]
+fn windows_adaptive_capture_suppresses_identical_frames_but_sends_heartbeat() {
+    let (mut c, mut brain, handles) = session_with(Mode::Guide, false, |cfg| {
+        cfg.platform = Some("windows".into());
+    });
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    assert!(!c.capture_if_changed().unwrap());
+    assert!(brain.idle(), "identical frame is not re-uploaded immediately");
+    std::thread::sleep(Duration::from_millis(1020));
+    assert!(c.capture_if_changed().unwrap());
+    brain.expect("media");
+    assert_eq!(brain.expect(ev::FRAME_META)["changed_rect"], json!([]));
+    assert_eq!(
+        *handles.grabs.borrow(),
+        3,
+        "capture polls continue even if upload is skipped"
+    );
+}

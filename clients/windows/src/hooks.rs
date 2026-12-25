@@ -47,14 +47,17 @@ pub fn pumped(get_message: i32) -> Pumped {
 }
 
 /// When the hook thread dies, Esc twice can no longer be seen: the session
-/// stops as if the user pressed it (fail-safe), and the run ends.
-pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
-    let esc = |t| UserEvent {
-        kind: UserEventKind::KeyDown { escape: true },
+/// stops explicitly (fail-safe), in every mode.
+pub fn stop_event(t: f64) -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::Stop,
         tag: 0,
         t,
-    };
-    [esc(t), esc(t + 0.01)]
+    }
+}
+
+pub fn hooks_lost(t: f64) -> [UserEvent; 1] {
+    [stop_event(t)]
 }
 
 /// Input that stops a typed line in drive mode: a key or button press or a

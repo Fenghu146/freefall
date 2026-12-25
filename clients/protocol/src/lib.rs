@@ -412,6 +412,18 @@ pub struct ConfirmRequest {
     pub countdown_s: f64,
 }
 
+/// Legacy non-interactive ink. Windows uses the center of bounded rects
+/// and circles as a visual hint only, never as an action coordinate.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: String,
+    pub params: Value,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Say {
     pub text: String,
@@ -449,6 +461,7 @@ pub enum BrainEvent {
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
     Say(Say),
+    InkDraw(InkDraw),
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
@@ -477,6 +490,7 @@ impl BrainEvent {
             }
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
+            ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),

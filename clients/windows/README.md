@@ -1,8 +1,26 @@
 # Freefall for Windows
 
 The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+backends. The CLI `freefall-windows` and native `freefall-gui` connect to the
+brain over the loopback WebSocket like the macOS app does.
+
+
+## Native GUI preview (Windows parity branch)
+
+The installed Start menu now opens `bin\freefall-gui.exe` directly; no console
+launcher is required. The original CLI `freefall-windows.exe` and the legacy
+console launcher remain for automation and diagnostics. Guide is the safe GUI
+default. Background still requires a specific app and Drive is not enabled
+until its consent and real-desktop acceptance gates are met. Settings and
+consent are independent of operating-system permissions, which must be granted
+by the user. The Windows native UI, microphone and desktop acceptance are
+covered by the fork's `Windows preview acceptance` workflow; passing a
+scripted-model fixture is not a real-provider or hardware microphone test.
+
+- [Chinese design and maintenance guide](../../docs/freefall-windows-design-zh.md)
+- [Acceptance plan](../../docs/freefall-windows-acceptance.md)
+
+The remainder of this README describes the existing CLI and OS backends.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
@@ -120,7 +138,8 @@ particular apps, Windows versions and display configurations.
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
+to start it on loopback, and `freefall.cmd`, the legacy console launcher, and `bin\freefall-gui.exe`,
+the Start menu entry. Only
 `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
@@ -134,11 +153,11 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   stops it when the run ends; the brain also exits when the client's pipe to
   it closes. If the brain exits before it listens, never listens, or dies
   during the run, the error ends with the brain's own output, one `brain:`
-  line each. `--fake` never starts one (it is the Start menu entry's check),
+  line each. `--fake` never starts one (it is the legacy console launcher's check),
   and a client outside an install adds how to start a brain to "cannot reach
   the brain".
 
-- **The brain proves it is ours.** A brain the client or the Start menu entry
+- **The brain proves it is ours.** A brain the client or the legacy launcher
   starts gets a fresh 32-byte owner token in `FREEFALL_OWNER_TOKEN` (the
   entry makes it with the bundled Python). Every client run sends a fresh
   nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce) in
@@ -153,16 +172,16 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   "brain not verified: this launch did not start the brain".
 
 - **A second launch.** A brain started with a token serves only the
-  Freefall that started it. A second Start menu launch, or
+  Freefall that started it. A second concurrent task from another GUI launch, or
   `freefall-windows` in a terminal, while that brain runs is refused by
   it: the client says "another Freefall is running ... Close that Freefall
   first (on Windows, the "Freefall brain" window on the taskbar)" and exits
-  3, and the Start menu entry prints "Freefall is already running" at once
+  3, and the legacy launcher prints "Freefall is already running" at once
   instead of waiting a minute for a second brain that cannot get the port.
   If the first launch's brain window was closed, `freefall-windows` starts
   its own brain with a fresh token.
 
-- **Keys and hosted services.** The brain the client or the Start menu entry
+- **Keys and hosted services.** The brain the client or the legacy launcher
   starts keeps the keys set in the shell (that is where the planner's key
   lives on Windows), but runs with `serve --only-named-hosted`: the safety
   check and speech-to-text use a hosted model only when you named one
@@ -195,7 +214,7 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
   the MSI's own database and fails unless it ships `freefall.cmd`, both
   `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
+  `LICENSE.txt`, the Start menu entry running `bin\freefall-gui.exe`, the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.

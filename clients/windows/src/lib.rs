@@ -25,6 +25,7 @@ pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
+pub mod hud;
 pub mod keys;
 pub mod uia;
 pub mod winlist;

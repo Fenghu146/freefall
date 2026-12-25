@@ -81,12 +81,23 @@ impl Gate {
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went.
     pub fn check(&mut self, recipients: &[String], output: &mut dyn FnMut(String)) -> Result<(), String> {
+        self.check_media(recipients, output, false)
+    }
+
+    /// A spoken request names microphone audio explicitly. An earlier
+    /// text-only acceptance is not treated as consent to record audio.
+    pub fn check_media(
+        &mut self,
+        recipients: &[String],
+        output: &mut dyn FnMut(String),
+        microphone: bool,
+    ) -> Result<(), String> {
         let before = self.accepted();
         let new: Vec<&String> = recipients
             .iter()
             .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
             .collect();
-        if before.is_some() && new.is_empty() {
+        if before.is_some() && new.is_empty() && !microphone {
             output("consent: accepted on an earlier run for these recipients".into());
             output_sharing(&self.sharing, output);
             return Ok(());
@@ -99,7 +110,7 @@ impl Gate {
         if self.yes {
             output(format!("consent: accepted with --yes for {whom}"));
         } else {
-            let changed = if before.is_some() {
+            let changed = if before.is_some() && !new.is_empty() {
                 let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
                 format!(
                     " The recipients changed since you last accepted: {} is new.",
@@ -108,8 +119,9 @@ impl Gate {
             } else {
                 String::new()
             };
+            let audio = if microphone { ", and microphone audio" } else { "" };
             let question = format!(
-                "Freefall sends your screen, the text you type and the text of the app you use to {whom}, \
+                "Freefall sends your screen, the text you type and the text of the app you use{audio} to {whom}, \
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
             );

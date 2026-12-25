@@ -1,0 +1,92 @@
+# Real Windows runner acceptance for the fork's native GUI migration.
+# No provider tokens; the fixture uses a scripted local model. No release.
+name: Windows preview acceptance
+on:
+  push:
+    branches: [dot/windows-parity]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: '1.98.1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install locked toolchain and test brain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          python -m pip install --disable-pip-version-check -e '.[dev]'
+          echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Windows client Clippy and tests
+        shell: bash
+        run: |
+          rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core --all-targets -- -D warnings
+          rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows -p freefall-client-core
+      - name: Desktop fixture and non-activation (real Windows APIs, scripted brain)
+        shell: bash
+        env:
+          FREEFALL_WINDOWS_E2E: '1'
+        run: |
+          set -euo pipefail
+          e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
+          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
+          [ -n "$tests" ]
+          for t in $tests; do
+            echo "== $t"
+            e2e --exact "$t" --test-threads=1 --nocapture
+          done
+      - name: Packaging contract tests
+        run: python -m pytest tests/test_windows_msi_installer.py tests/test_check_msi.py tests/test_msi_paths.py tests/test_msi_rustflags.py -q
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build installer
+        shell: pwsh
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python
+      - name: Verify actual MSI and installation
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter 'Freefall-*-x64.msi')
+          if ($msi.Count -ne 1) { throw 'expected one built installer' }
+          python -I scripts/ci/check_msi.py tables $msi[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'invalid MSI' }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+          (Get-FileHash -Algorithm SHA256 $msi[0].FullName).Hash + '  ' + $msi[0].Name | Set-Content clients/windows/packaging/out/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: freefall-windows-preview-unsigned
+          path: |
+            clients/windows/packaging/out/Freefall-*-x64.msi
+            clients/windows/packaging/out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
