@@ -44,13 +44,15 @@ Remove-Item Env:FREEFALL_WINDOWS_E2E
 | 测试 | 实际判据 |
 |---|---|
 | `private_background_session_types_and_presses_through_ui_automation` | 真实 Python brain（固定脚本）经 WebSocket 与客户端通信；WGC 只抓指定进程，真实 UIA 找到普通 Name 字段和按钮，插入文字并按按钮，夹具 stdout 确认文字和按压；密码未读出；前后系统 cursor/foreground 相同 |
-| `background_typing_delivers_to_unfocused_child_controls_and_catches_drops` | 创建不激活的测试窗口，验证真实窗口消息、多个字段歧义拒绝、焦点/密码字段防护、文字读回、失败脱敏；整组动作前后系统 cursor/foreground 保持 |
+| `background_typing_delivers_to_unfocused_child_controls_and_catches_drops` | 创建不激活的测试窗口，验证真实窗口消息、多个字段歧义拒绝、原生 Edit 的虚拟选中、危险拖动的明确拒绝、密码字段防护、文字读回、失败脱敏；每一阶段严格检查系统 cursor/foreground 与实际目标 HWND 不变 |
 | `guide_session_refuses_an_acting_command_on_the_real_fixture` | 真实 WGC、UIA、输入后端，合成协议对端发送说明和有效按键命令，即便带确认也被 Guide 拒绝；真实夹具无按压、系统 cursor/foreground 不变 |
 | `moving_the_real_private_window_invalidates_old_guide_coordinates` | 移动真实合成窗口而不激活它；旧帧处的 Guide 点被拒绝，新鲜截图重新映射到新的窗口原点；系统 cursor/foreground 不变 |
 | `escape_stops_real_session_queue_and_refuses_late_commands` | 真实 Win32 low-level hooks 接收未注入标记的双 Esc；挂起 wait 后的真实 UIA 命令被取消；迟到命令被拒绝且不再截图；夹具没有收到按压；输出本机第二次 Esc 到 session stop 的延迟 |
 | `native_hud_shows_without_activation_and_passive_surface_is_click_through` | 调用生产 HUD 原生构造；状态/控制/指导点/多行字幕 HWND 四层真实可见且执行原生 GDI 绘制、有 NOACTIVATE 和排除捕获标志；状态、环形标注、字幕穿透命中测试，Stop 不穿透但不激活；标注锚点坐标正确、中英文多行文本保留、非法坐标清掉旧标注、显示/隐藏前后光标及焦点不变 |
 | `gui_executable_demo_opens_and_closes_native_windows_without_stealing_focus` | 启动实际 `freefall-gui.exe --demo` 进程，确认本进程 HWND 的演示状态（没有屏幕/音频），光标/焦点不变，关闭后 GUI 进程和 HUD 窗口退出 |
 | 原有 WGC 与鼠标钩子测试 | JPEG 魔数、尺寸、窗口增长后无裁剪、静止时看到最后一帧、COM 生命周期、agent 自己标记的 Esc 不被误认为用户、Drive 持键释放和私有目标范围 |
+
+**背景模式边界：** Windows 的经典 Edit/RichEdit 在接收原生鼠标按下消息时可能主动激活窗口（初次真实 CI 已观察到前台 HWND 变化，即使鼠标未移动）。因此非前台文本控件单击只在客户端虚拟选中目标，不发送鼠标按键；随后按验证后的准确 HWND 投递文本。非前台文本控件拖动等需要实际鼠标交互的操作拒绝，不能静默变成真实点击。任意第三方应用处理原生消息或 UIA 操作时仍可能自行激活窗口，不能以操作后强行恢复焦点来掩盖这一事实。验收分别记录支持的无焦点文本路径、拒绝路径，以及真实应用自行激活的限制。
 
 HUD 原生测试检查 Windows 设置实际读取值，不等同于逐像素证实所有捕获后端确实剔除 HUD；需要在真实 Windows 上用静止合成夹具对比显示前后的截图，并检查模型收到的画面。实际渲染需要在 Windows 桌面查看，而不是 Linux 的 mock。
 

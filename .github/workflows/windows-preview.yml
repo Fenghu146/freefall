@@ -49,11 +49,17 @@ jobs:
           e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
           tests=$(e2e --list --format terse | sed -n 's/: test$//p')
           [ -n "$tests" ]
+          status=0
           for t in $tests; do
             echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+            if ! e2e --exact "$t" --test-threads=1 --nocapture; then
+              echo "::error::Native desktop test failed: $t"
+              status=1
+            fi
           done
+          exit "$status"
       - name: Packaging contract tests
+        if: success() || failure()
         run: python -m pytest tests/test_windows_msi_installer.py tests/test_check_msi.py tests/test_msi_paths.py tests/test_msi_rustflags.py -q
   windows-installer:
     runs-on: windows-latest

@@ -50,11 +50,11 @@ Mac 的真实参考图（仓库资产，不是 Windows 截图）：`assets/freef
 |---|---|---|
 | Guide | 只解释、标记，不注入系统输入；默认 GUI 模式 | 可以看 AI 的理解是否正确而不改变应用 |
 | Dry-run | 命令计划、不执行 | 验证复杂请求、无副作用 |
-| Background | 必须选择/绑定明确的 app；后台 UIA 或安全 HWND 消息 | 人能继续操作别的 app，真实光标不移动 |
+| Background | 必须选择/绑定明确的 app；后台 UIA 或安全 HWND 消息，非前台经典文本框虚拟选中 | 不主动移动真实光标、不抢键盘焦点；应用自身仍可能激活 |
 | Drive | 在可信的授权流程及真机验证就绪前拒绝 | 不因追求 parity 移除原有保护；需要精确人类接管与可见授权 |
 | 高风险操作 | 执行前确认/拒绝，仍由 brain 及本地 gate 控制 | 不能为速度绕开审核，不将网页文字视作授权 |
 
-Windows 不需要 macOS 的 Screen Recording/Accessibility TCC 复刻。系统窗口捕获由 Windows.Graphics.Capture 控制，允许系统提示/border，失败时如实报告；麦克风可在 Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone 修正；用户输入在同权限级别的应用才能由系统 API 传递。不要默认申请管理员权限、绕过 UIPI/UAC、捕获安全桌面或屏幕锁定画面。软件自身的捕获/外发授权与系统权限是两层，不得互相替代。明确说明具体 provider 披露、选定范围，未经明确共享同意不传第一帧。Stop 和双 Esc 在本机取消队列、释放代理自持键，失去 hook/窗口身份也停止；用户接管不是把光标拉回代理原来的点。首次共享使用非阻塞权限面板，明确范围与接收方，默认 Deny，只有主动 Allow 才开始采集；Stop 或双 Esc 在等待时同样拒绝并关闭面板。
+Windows 不需要 macOS 的 Screen Recording/Accessibility TCC 复刻。系统窗口捕获由 Windows.Graphics.Capture 控制，允许系统提示/border，失败时如实报告；麦克风可在 Windows Settings → Privacy & security → Microphone → Let desktop apps access your microphone 修正；用户输入在同权限级别的应用才能由系统 API 传递。不要默认申请管理员权限、绕过 UIPI/UAC、捕获安全桌面或屏幕锁定画面。软件自身的捕获/外发授权与系统权限是两层，不得互相替代。明确说明具体 provider 披露、选定范围，未经明确共享同意不传第一帧。Stop 和双 Esc 在本机取消队列、释放代理自持键，失去 hook/窗口身份也停止；用户接管不是把光标拉回代理原来的点。对于非前台 Edit/RichEdit，单击只选择逻辑文本目标，不执行会激活它的鼠标按下消息；不支持的拖动、双击和其他复杂选择明确拒绝，而不是跳去另一字段。任意第三方应用仍可因处理消息自行激活，不能诚实承诺绝对不改变所有应用的前台状态。首次共享使用非阻塞权限面板，明确范围与接收方，默认 Deny，只有主动 Allow 才开始采集；Stop 或双 Esc 在等待时同样拒绝并关闭面板。
 
 ## 4. 低延迟真正要量什么
 

@@ -815,6 +815,34 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         }
     }
     let _cleanup = Cleanup(main, Some(ui));
+    // Distinguish a genuine focus theft from an unrelated runner foreground
+    // change, with a stage-specific assertion and the actual target HWND.
+    let assert_desktop = |stage: &str| {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let actual = desktop_position();
+        let mut foreground_pid = 0;
+        if actual.1 != 0 {
+            // SAFETY: query the ownership of the reported foreground window.
+            unsafe {
+                GetWindowThreadProcessId(HWND(actual.1 as *mut _), Some(&mut foreground_pid));
+            }
+        }
+        eprintln!(
+            "background E2E {stage}: desktop {actual:?}, foreground pid {foreground_pid}, fixture HWND {:?} pid {}",
+            main.0,
+            std::process::id()
+        );
+        assert_eq!(
+            actual,
+            (prev_pointer, prev_fg),
+            "background E2E {stage}: changed cursor or foreground"
+        );
+        assert_ne!(
+            actual.1, main.0 as isize,
+            "fixture must remain nonforeground during {stage}"
+        );
+    };
+    assert_desktop("fixture shown without activation");
 
     win::init().unwrap();
     let me = std::process::id();
@@ -837,12 +865,10 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         }
         gui.hwndFocus.0 as isize | gui.hwndCaret.0 as isize
     };
-    // A posted button-down makes a classic Edit take its thread's focus, and
-    // keys then follow that focus as on main. To test what happens when the
-    // app reports no focus (the reported bug), the UI thread drops its focus
-    // after the click's messages (posted after them, so handled after them).
-    // Waits until the window handled it, so the click's own messages (posted
-    // before it) have run too.
+    // The synthetic app explicitly clears its own thread focus so the
+    // nonforeground routing path must choose a unique or virtually selected
+    // control. Clearing focus must itself leave desktop foreground alone.
+    // Waiting for the window also flushes previously posted messages.
     let clear_focus = || {
         let seen = FOCUS_CLEARED.load(std::sync::atomic::Ordering::SeqCst);
         // SAFETY: posts to our own test window.
@@ -865,6 +891,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     // RichEdit child (skipping hidden, password and read-only fields),
     // delivers "Hello" without stealing foreground focus, and verifies arrival.
     clear_focus();
+    assert_desktop("fixture focus cleared");
     b.input
         .post(
             &[PlannedEvent::Unicode { text: "Hello".into() }],
@@ -873,12 +900,13 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(rich_rw), "Hello");
-    assert_eq!(unsafe { GetForegroundWindow() }.0 as isize, prev_fg);
+    assert_desktop("unique RichEdit typed without focus");
 
     // Showing a second writable field without clicking makes the target ambiguous.
     unsafe {
         let _ = ShowWindow(edit_extra, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
     }
+    assert_desktop("second field shown");
     let err = b
         .input
         .post(
@@ -888,6 +916,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap_err();
     assert!(err.starts_with("type_not_delivered: "), "{err}");
+    assert_desktop("ambiguous target rejected");
 
     use freefall_client_core::lines::Button;
     let center = |h: HWND| {
@@ -935,12 +964,20 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
     };
 
-    // Clicking the second writable field routes typing there, leaving rich_rw untouched.
+    // Native Windows Edit controls activate their thread when they handle a
+    // raw button-down. In a nonforeground app Freefall must select the
+    // intended text target virtually, without sending a mouse message.
     let before_click = state(edit_extra);
-    b.input
-        .post(&click(edit_extra), Mode::Background, Some(target))
-        .unwrap();
+    assert_eq!(
+        b.input
+            .post(&click(edit_extra), Mode::Background, Some(target))
+            .unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual nonforeground writable Edit click");
+    assert_eq!(thread_focus(), 0, "virtual click may not establish real keyboard focus");
     clear_focus();
+    assert_desktop("fixture focus remains cleared after virtual click");
     let after_click = state(edit_extra);
     b.input
         .post(
@@ -967,12 +1004,15 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     }
     assert_eq!(text_of(rich_rw), "Hello");
     assert_eq!(text_of(edit_ro), "fixed");
+    assert_desktop("typed into exact virtually selected writable Edit");
 
-    // A drag that goes down on the password field does not make it the key
-    // target (only click and double lines do, as the core's `clicked`):
-    // typing still goes to the field clicked last (public #1155 review).
+    // A drag on the nonforeground password Edit cannot safely be simulated
+    // as raw mouse events: it would potentially activate the native control.
+    // Refuse the complete drag before posting a button-down and retain the
+    // last virtual target (public #1155 routing regression).
     let (px, py) = center(edit_pw);
-    b.input
+    let err = b
+        .input
         .post(
             &[
                 PlannedEvent::MouseMove { x: px, y: py },
@@ -983,7 +1023,9 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
             Mode::Background,
             Some(target),
         )
-        .unwrap();
+        .unwrap_err();
+    assert!(err.starts_with("background_focus"), "{err}");
+    assert_desktop("nonforeground password drag rejected");
     clear_focus();
     b.input
         .post(
@@ -993,10 +1035,15 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(edit_extra), "xyz");
+    assert_desktop("previous selection survived refused drag");
 
-    // Clicking the password field: the line is refused, nothing is typed
-    // there or moved on to another field.
-    b.input.post(&click(edit_pw), Mode::Background, Some(target)).unwrap();
+    // A virtual click names the password field, but typing must be refused;
+    // it must neither activate the window nor type into another field.
+    assert_eq!(
+        b.input.post(&click(edit_pw), Mode::Background, Some(target)).unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual password selection");
     clear_focus();
     let err = b
         .input
@@ -1012,13 +1059,41 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
     assert!(!err.contains("pw-secret"), "error must not leak typed text: {err}");
     assert_eq!(text_of(edit_extra), "xyz");
     assert_eq!(text_of(rich_rw), "Hello");
+    assert_desktop("secure text refused");
+
+    // A virtually selected read-only field must not fall through to a
+    // writable field either. The OS would normally discard such typing.
+    assert_eq!(
+        b.input.post(&click(edit_ro), Mode::Background, Some(target)).unwrap(),
+        "virtual-text-target"
+    );
+    assert_desktop("virtual read-only selection");
+    let err = b
+        .input
+        .post(
+            &[PlannedEvent::Unicode {
+                text: "readonly-ignored".into(),
+            }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap_err();
+    assert_eq!(err, "bad_command: the field is read-only");
+    assert_eq!(text_of(edit_ro), "fixed");
+    assert_eq!(text_of(rich_rw), "Hello");
+    assert_eq!(text_of(edit_extra), "xyz");
+    assert_desktop("read-only text refused without fallback");
 
     // Part of the text kept (EM_LIMITTEXT=3) is delivered, not a drop: a
     // "not delivered" would invite typing it all again (public #1155 review).
-    b.input
-        .post(&click(edit_extra), Mode::Background, Some(target))
-        .unwrap();
+    assert_eq!(
+        b.input
+            .post(&click(edit_extra), Mode::Background, Some(target))
+            .unwrap(),
+        "virtual-text-target"
+    );
     clear_focus();
+    assert_desktop("reselected writable field without native focus");
     let empty_u16 = [0u16];
     unsafe {
         SendMessageW(
@@ -1037,6 +1112,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         )
         .unwrap();
     assert_eq!(text_of(edit_extra), "123");
+    assert_desktop("truncated accepted text");
     // A field whose text does not change at all fails, without the text.
     let err = b
         .input
@@ -1048,11 +1124,7 @@ fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
         .unwrap_err();
     assert!(err.starts_with("type_not_delivered: "), "{err}");
     assert!(!err.contains("456"), "error must not leak typed text: {err}");
-    assert_eq!(
-        desktop_position(),
-        (prev_pointer, prev_fg),
-        "raw background mouse, typing, and UIA verification must leave the real pointer and foreground alone"
-    );
+    assert_desktop("undelivered text rejected");
 }
 
 /// An actual Private-mode fixture with actual capture, UI Automation and input.

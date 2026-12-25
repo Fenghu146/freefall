@@ -27,10 +27,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsWindow,
-    IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL, WindowFromPoint,
+    EnumChildWindows, GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild,
+    IsHungAppWindow, IsWindow, IsWindowVisible, PostMessageW, RealGetWindowClassW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, Interface};
 
@@ -57,6 +58,9 @@ pub struct WinInput {
     held_layout: keys::HeldLayout<HKL>,
     uia: Option<IUIAutomation>,
     last_clicked: Option<(TargetBinding, isize)>,
+    /// Single left click on an inactive classic text control: remember it
+    /// without posting WM_BUTTON messages that make Edit activate itself.
+    virtual_clicked: Option<(TargetBinding, isize)>,
     /// When the last drive batch was a Start-key line (`keys::is_start_key`);
     /// any later batch that is not only pauses clears it.
     start_key_at: Option<Instant>,
@@ -69,6 +73,14 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// The window is the bound instance's (same pid, same start time).
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+}
+
+/// Compare top-level windows, not just PIDs: two independent windows
+/// of one application must not be mistaken for the foreground one.
+fn foreground_is_root(h: HWND) -> bool {
+    // SAFETY: read-only Win32 window hierarchy and foreground queries.
+    let (root, foreground) = unsafe { (GetAncestor(h, GA_ROOT), GetForegroundWindow()) };
+    !root.0.is_null() && root == foreground
 }
 
 fn class_name(h: HWND) -> String {
@@ -252,6 +264,7 @@ fn key_target(
     uia: Option<&IUIAutomation>,
     target: TargetBinding,
     last_clicked: Option<(TargetBinding, isize)>,
+    virtual_clicked: Option<(TargetBinding, isize)>,
 ) -> Result<winlist::KeyTarget, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
@@ -277,6 +290,35 @@ fn key_target(
         } else {
             winlist::ThreadFocus::default()
         };
+        if let Some((binding, raw)) = virtual_clicked {
+            // A foreign thread focus/caret/active window still refuses,
+            // as the ordinary chooser would. Never weaken that guard.
+            if [thread.focus, thread.caret, thread.active]
+                .iter()
+                .any(|&(h, own)| h != 0 && !own)
+            {
+                return Err("off_target_window".into());
+            }
+            let h = probe::hwnd(raw);
+            let valid = binding == target
+                && IsWindow(Some(h)).as_bool()
+                && owned_by(h, target)
+                && (h == top || IsChild(top, h).as_bool())
+                && IsWindowVisible(h).as_bool()
+                && IsWindowEnabled(h).as_bool()
+                && is_text_control(h);
+            let protected = valid
+                && (IsHungAppWindow(top).as_bool()
+                    || may_be_password(uia, h)
+                    || uia.is_none_or(|uia| {
+                        uia.ElementFromHandle(h)
+                            .map(|el| is_password_or_under(uia, &el, target.pid))
+                            .unwrap_or(true)
+                    }));
+            let readonly = valid && edit_style(h) & winlist::ES_READONLY != 0;
+            background::validate_virtual_field(valid, protected, readonly, foreground_is_root(h))?;
+            return Ok(winlist::KeyTarget::ClickedText(raw));
+        }
         let last_click = match last_clicked.filter(|(b, _)| *b == target) {
             None => winlist::LastClick::None,
             Some((_, raw)) => {
@@ -518,12 +560,28 @@ impl WinInput {
         focus: &mut Option<HWND>,
         target: TargetBinding,
         last_clicked: Option<(TargetBinding, isize)>,
+        virtual_clicked: Option<(TargetBinding, isize)>,
         reject_ambiguous: bool,
     ) -> Result<HWND, String> {
         if let Some(h) = *focus {
+            // Lightweight per-message revalidation; the full UIA privacy
+            // check ran when this exact logical field was selected for this
+            // line. Do not keep typing if the user switched to its window.
+            if virtual_clicked.is_some() {
+                // SAFETY: reads only the current window properties.
+                let valid = owned_by(h, target)
+                    && unsafe { IsWindowVisible(h).as_bool() && IsWindowEnabled(h).as_bool() }
+                    && is_text_control(h);
+                background::validate_virtual_field(
+                    valid,
+                    is_password_style(h),
+                    edit_style(h) & winlist::ES_READONLY != 0,
+                    foreground_is_root(h),
+                )?;
+            }
             return Ok(h);
         }
-        let chosen = key_target(uia, target, last_clicked)?;
+        let chosen = key_target(uia, target, last_clicked, virtual_clicked)?;
         if reject_ambiguous && matches!(chosen, winlist::KeyTarget::AmbiguousText(_)) {
             return Err("type_not_delivered: target window has multiple text fields; click one first".into());
         }
@@ -535,6 +593,55 @@ impl WinInput {
             return Err("interrupted: local stop or input monitor unavailable".into());
         }
         let msgs = background::messages(events)?;
+        // Preflight a whole pointer batch before posting anything. A classic
+        // Edit/RichEdit handles raw WM_*BUTTONDOWN by focusing itself, which
+        // can activate the target's top-level window even though Freefall
+        // never calls SetFocus. Single left click selects a logical field.
+        // All other pointer selection on an inactive classic control is refused.
+        let mut inactive_text = None;
+        let mut first_hit = None;
+        let mut changed_hit = false;
+        for m in &msgs {
+            if let Msg::Mouse { x, y, .. } = m {
+                // SAFETY: read-only screen hit test.
+                let h = unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                };
+                if !owned_by(h, target) {
+                    return Err("off_target_window".into());
+                }
+                if let Some(first) = first_hit {
+                    changed_hit |= first != h;
+                } else {
+                    first_hit = Some(h);
+                }
+                if is_text_control(h) && !foreground_is_root(h) {
+                    inactive_text = Some(h);
+                }
+            }
+        }
+        if let Some(h) = inactive_text {
+            match background::text_pointer_action(events, true) {
+                background::TextPointerAction::VirtualTarget => {
+                    if changed_hit || !owned_by(h, target) || foreground_is_root(h) {
+                        return Err("off_target_window: background field changed during selection".into());
+                    }
+                    // SAFETY: read-only window visibility and enabled state.
+                    if !unsafe { IsWindowVisible(h).as_bool() && IsWindowEnabled(h).as_bool() } {
+                        return Err("off_target_window: background text field unavailable".into());
+                    }
+                    if monitor::stop_requested() { return Err("interrupted: local stop".into()); }
+                    self.virtual_clicked = Some((target, h.0 as isize));
+                    self.last_clicked = self.virtual_clicked;
+                    return Ok("virtual-text-target");
+                }
+                background::TextPointerAction::Refuse => return Err("background_focus: selection, double-click, context click or drag on an inactive classic text field would activate its window; only a single left click can select a virtual text target".into()),
+                background::TextPointerAction::Native => {}
+            }
+        }
         let expected = background::readback_target(events);
         let has_unicode = background::has_unicode_text(events);
         // Only a click or double line names the window keys go to next, as
@@ -550,7 +657,7 @@ impl WinInput {
         let mut clicked_now: Option<isize> = None;
 
         if has_unicode && expected.is_some() {
-            let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, true)?;
+            let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, self.virtual_clicked, true)?;
             readback = self.begin_readback(h, target);
         }
 
@@ -584,6 +691,13 @@ impl WinInput {
                     let h = unsafe { WindowFromPoint(screen) };
                     if !owned_by(h, target) {
                         return Err("off_target_window".into());
+                    }
+                    // Revalidate just before posting, in case the user
+                    // changed foreground windows since the preflight.
+                    if is_text_control(h) && !foreground_is_root(h) {
+                        return Err(
+                            "interrupted: foreground changed during a classic text-field pointer action".into(),
+                        );
                     }
                     if matches!(
                         msg,
@@ -621,14 +735,22 @@ impl WinInput {
                     )?;
                 }
                 Msg::Key { msg, vk } => {
-                    let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, has_unicode)?;
+                    let h = Self::resolve_key_hwnd(
+                        uia,
+                        &mut focus,
+                        target,
+                        self.last_clicked,
+                        self.virtual_clicked,
+                        has_unicode,
+                    )?;
                     // SAFETY: a pure mapping call.
                     let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                     let extended = keys::EXTENDED_VKS.contains(&vk);
                     post(h, target, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
                 }
                 Msg::Char { unit } => {
-                    let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, true)?;
+                    let h =
+                        Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, self.virtual_clicked, true)?;
                     post(h, target, background::WM_CHAR, unit as usize, 1)?;
                 }
                 Msg::Sleep { ms } => {
@@ -650,6 +772,7 @@ impl WinInput {
         }
         if let Some(h) = clicked_now {
             self.last_clicked = Some((target, h));
+            self.virtual_clicked = None;
         }
         if let (Some(expected), Some(rb), Some(uia)) = (expected.as_deref(), readback, self.uia.as_ref()) {
             background::verify_typed(
