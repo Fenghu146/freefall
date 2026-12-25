@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>What leaves your computer with Freefall: frames, audio, accessibility text</title>
+<title>What leaves your computer with Freefall: frames, audio, instructions, accessibility text</title>
 <meta name="description" content="Exactly what Freefall sends, and to which model: screen frames, voice audio and accessibility text, per role and per provider (OpenAI, Anthropic, Gemini, OpenRouter, local). No telemetry.">
 <link rel="canonical" href="https://walidboulanouar.github.io/freefall/what-leaves-your-computer/">
 <meta name="robots" content="index, follow">
@@ -41,11 +41,11 @@
 <main id="main" tabindex="-1">
 <article class="wrap">
   <h1>What leaves your computer</h1>
-  <p class="dateline">Updated 15 Dec 2026. Describes the code on the main branch on that date.</p>
+  <p class="dateline">Updated 25 Dec 2026. Describes the code on the main branch on that date.</p>
 
   <div class="verdict">
     <strong>Short answer</strong>
-    <p>Freefall sends three kinds of data, and only to the model providers you pick: <b>screen frames</b>, <b>your voice</b> while you talk to it, and <b>accessibility text</b> (button and field names) of the app it works in. There is no telemetry: nothing goes to Freefall's authors, and timing logs stay on your Mac. With a local planner, the offline decision model and typed requests, nothing leaves your machine (<a href="#local">how</a>).</p>
+    <p>Freefall sends three kinds of screen and voice data, and only to the model providers you pick: <b>screen frames</b>, <b>your voice</b> while you talk to it, and <b>accessibility text</b> (button and field names) of the app it works in. You can also add <b>your own instructions</b> (see below), which go only to the planner or Live model. There is no telemetry: nothing goes to Freefall's authors, and timing logs stay on your Mac. With a local planner, the offline decision model and typed requests, nothing leaves your machine (<a href="#local">how</a>).</p>
   </div>
 
   <h2>The three kinds of data</h2>
@@ -60,6 +60,9 @@
 
   <h3>Audio</h3>
   <p>In the app, the microphone is open only while you hold the talk shortcut (Control+Space by default). The clip goes to a speech-to-text provider, by default OpenAI (<code>gpt-4o-mini-transcribe</code>); Gemini or any OpenAI-compatible transcription server can be set instead. In Live mode (a preview, off by default) the Live model hears you continuously while Live is on.</p>
+
+  <h3>Your instructions and notes</h3>
+  <p>Standing instructions (<code>freefall instructions</code>, stored in <code>~/.freefall/instructions.json</code>) are sent with every planner turn and in Live mode's system prompt. Per-app notes (<code>freefall notes</code>, <code>~/.freefall/app-notes.json</code>) are sent only while that app is the target app or in front. Both are your own words, go only to the planner or Live model that serves the turn (never to the decision model or speech-to-text), and are kept out of run logs. Set <code>instructions = false</code> or <code>app_notes = false</code> in the config to never send them.</p>
 
   <h3>Accessibility text</h3>
   <p>When a target app is set, Freefall reads that app's accessibility tree into a numbered list of on-screen elements (role, name, a short value, position) so the model can press a button by number instead of guessing pixels. Only that app's process is read, password fields are never listed, and elements outside the captured frame are dropped, so nothing the screenshot does not show reaches a model this way. In Live mode, the <code>find</code> tool reads the target app (or, with no target, the frontmost app) to match the thing you described.</p>

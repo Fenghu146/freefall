@@ -491,8 +491,8 @@ Measured from the end of speech to feedback, the first action and the first answ
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS, Windows and Linux (Windows and Linux in preview) | macOS | macOS and Windows |
-| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
+| Platforms | macOS, Windows and Linux (Windows and Linux in preview) | macOS 26+ and Windows 10 2004+ (Windows since 18 Dec 2026) | macOS and Windows |
+| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month, or Business Premium; shares plan usage with ChatGPT Work and Codex | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
 
