@@ -437,6 +437,11 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # The early transcriber handed to listen() at release and not yet
+        # claimed by it: Stop or a disconnect can cancel the listening job
+        # before it runs, so the session keeps the run until take() or stop()
+        # (#3082).
+        self.early_pending = None
         # Set when the speech setting itself cannot work (Session.speech): the
         # same reason is reported for every recording instead of rebuilding it.
         self.speech_error: SpeechSetting | None = None
@@ -867,6 +872,8 @@ class Session:
         await self.listen(b"", transcript=text)
 
     async def listen(self, pcm, early=None, transcript: str | None = None):
+        if early is not None and self.early_pending is early:
+            self.early_pending = None  # claimed: this job owns the run from here
         try:
             failure = None
             text = transcript
@@ -1013,6 +1020,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
+                self.early_pending = early
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
             case "input.text.append":
@@ -2145,10 +2153,16 @@ class Session:
             cancelled = [job for job in jobs if not job.done()]
             for job in cancelled:
                 job.cancel()
+            # An early speech run is not visible to the listening job when that
+            # job was cancelled before it started: the session still owns it
+            # (#3082) and cancels it here with the rest.
+            early, self.early_pending = self.early_pending, None
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
             waits = [asyncio.gather(*jobs, return_exceptions=True)]
+            if early is not None:
+                waits.append(early.aclose())
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
                 # its "stopped by the user" reply. A stalled provider socket can

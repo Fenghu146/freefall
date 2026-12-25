@@ -206,3 +206,21 @@ class EarlyTranscriber:
             else:
                 task.cancel()
         self._task, self._valid, self._snap_noise_db = None, False, None
+
+    async def aclose(self) -> None:
+        """Cancel any early run and wait until it has finished cleaning up.
+
+        Stop or a disconnect can cancel the listening job before it reaches
+        take(), so the job never claims this early run. The session calls this
+        then, so no recognizer keeps running for a request the user ended
+        (#3082)."""
+        task = self._task
+        self._task, self._valid, self._snap_noise_db = None, False, None
+        if task is None:
+            return
+        if task.done():
+            if not task.cancelled():
+                task.exception()  # retrieved, as in cancel()
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

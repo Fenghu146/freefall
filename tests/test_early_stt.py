@@ -316,6 +316,67 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
     asyncio.run(run())
 
 
+def test_stop_or_disconnect_cancels_a_released_early_run_before_listen_starts():
+    """#3082: the keys are released and the listening job is scheduled, then Stop
+    (or the connection closes) arrives before that job's first step. It never
+    reaches take(), so the early run must be cancelled and waited for here,
+    not left pending for the recognizer."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from freefall.server.session import HEADER, Session
+
+    async def one(action):
+        started = asyncio.Event()
+
+        async def recognize(pcm, rate):
+            started.set()
+            await asyncio.Future()  # a recognizer that only ends when cancelled
+
+        s = Session(Config(stt="fake", stt_early="on"))
+        with patch("freefall.server.session.make_stt", return_value=SimpleNamespace(transcribe=recognize)):
+            await s.receive(HEADER.pack(2, 0, 1) + b"\x00\x20" * 7200 + bytes(14400))
+            await asyncio.wait_for(started.wait(), 3)
+            run = s.early._task
+            try:
+                await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))
+                if action == "Stop":
+                    await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}}))
+                else:
+                    await s.close()
+                assert run.done() and run.cancelled()
+                assert s.early_pending is None
+            finally:
+                if not run.done():
+                    run.cancel()
+                await asyncio.gather(run, return_exceptions=True)
+                if action == "Stop":
+                    await s.close()
+
+    for action in ("Stop", "Disconnect"):
+        asyncio.run(one(action))
+
+
+def test_a_normal_release_still_hands_the_early_run_to_listen_once(monkeypatch):
+    stt = CountingSTT(delay=0.05)
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt_early = "on"
+            seq = 1
+            for chunk in (voiced(600), quiet(400)):
+                for i in range(0, len(chunk), 960):
+                    await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
+                    seq += 1
+            await send(ws, "input.audio.end")
+            await until(ws, "task.updated", title="search for jev")
+            assert s.early_pending is None
+            assert len(stt.calls) == 1
+
+    asyncio.run(run())
+
+
 def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
     stt = CountingSTT(text="delete everything")
     monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
