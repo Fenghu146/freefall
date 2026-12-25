@@ -201,6 +201,25 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
+
+# Scripts written without spaces between words (Han, Hiragana, Katakana,
+# Hangul, whose NFD form is Jamo): "停停停！" and "やめてやめて" arrive as one token, so the repeated-word
+# rule below never sees their parts. Only these stop words repeat with no
+# separator; "stopstop" is not a stop, and "停停停停" (four copies) is past the
+# two- or three-repeat limit. A longer request such as "取消取消订阅" is not a
+# repetition of a stop word and stays a task.
+_UNSPACED = (
+    (0x1100, 0x11FF),  # Hangul Jamo (what NFD makes of Hangul syllables)
+    (0x3040, 0x30FF),  # Hiragana, Katakana
+    (0x3130, 0x318F),  # Hangul compatibility Jamo
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),  # Han
+    (0xAC00, 0xD7AF),  # Hangul syllables
+    (0xF900, 0xFAFF),
+)
+_UNSPACED_STOP_WORDS = {
+    w for w in _STOP_WORDS if w and all(any(lo <= ord(ch) <= hi for lo, hi in _UNSPACED) for ch in w)
+}
 _POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
@@ -225,7 +244,12 @@ def _is_stop_words(cleaned: str) -> bool:
         return True
     # "stop, stop" / "arrête arrête"
     parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    if len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS:
+        return True
+    # "停停停" / "停，停停！" / "やめてやめて": separators are already gone from
+    # `parts`, so "停 停停" compares as "停停停" here.
+    joined = "".join(parts)
+    return len(joined) <= 12 and any(joined == w * n for w in _UNSPACED_STOP_WORDS for n in (2, 3))
 
 
 def is_stop(text: str) -> bool:
