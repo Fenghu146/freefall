@@ -182,6 +182,16 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+/// Win32 packs mouse/wheel coordinates in signed 16-bit words. Refuse a
+/// point that cannot be represented instead of silently wrapping it to a
+/// different button on an enormous or offset virtual desktop.
+pub fn checked_point_lparam(x: i32, y: i32) -> Result<isize, String> {
+    if i16::try_from(x).is_err() || i16::try_from(y).is_err() {
+        return Err("off_target_window: point outside the Win32 message coordinate range".into());
+    }
+    Ok(point_lparam(x, y))
+}
+
 /// The target control's text before background typing (public #1155), read only when
 /// UI Automation exposes a non-password text control.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +258,58 @@ pub fn is_click_batch(events: &[PlannedEvent]) -> bool {
             matches!(pair, [PlannedEvent::MouseDown { button: d }, PlannedEvent::MouseUp { button: u }]
                 if d == button && u == button)
         })
+}
+
+/// A background pointer action on a classic Edit/RichEdit must not
+/// execute its focus-taking window procedure while another top-level
+/// window is in front. A single left click is only an explicit logical
+/// text target, not a real caret move/selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextPointerAction {
+    Native,
+    VirtualTarget,
+    Refuse,
+}
+
+pub fn text_pointer_action(events: &[PlannedEvent], inactive_text: bool) -> TextPointerAction {
+    if !inactive_text {
+        return TextPointerAction::Native;
+    }
+    if matches!(
+        events,
+        [
+            PlannedEvent::MouseMove { .. },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left }
+        ]
+    ) {
+        TextPointerAction::VirtualTarget
+    } else {
+        TextPointerAction::Refuse
+    }
+}
+
+/// Validate the remembered virtual field before using it, not the app's
+/// previously focused field. Never fall through to another text input.
+pub fn validate_virtual_field(
+    valid: bool,
+    protected: bool,
+    readonly: bool,
+    foreground: bool,
+) -> Result<(), &'static str> {
+    if !valid {
+        return Err("off_target_window: the selected background field is no longer available");
+    }
+    if protected {
+        return Err(crate::winlist::MAY_BE_PASSWORD);
+    }
+    if readonly {
+        return Err("bad_command: the field is read-only");
+    }
+    if foreground {
+        return Err("background_focus: the selected app is now in front; select its field again");
+    }
+    Ok(())
 }
 
 /// Whether the field still shows exactly what it showed before typing, which
@@ -318,6 +380,68 @@ pub fn verify_typed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_classic_field_click_is_only_a_virtual_target() {
+        let point = PlannedEvent::MouseMove { x: 3.0, y: 4.0 };
+        let left_down = PlannedEvent::MouseDown { button: Button::Left };
+        let left_up = PlannedEvent::MouseUp { button: Button::Left };
+        let single = [point.clone(), left_down.clone(), left_up.clone()];
+        assert_eq!(text_pointer_action(&single, false), TextPointerAction::Native);
+        assert_eq!(text_pointer_action(&single, true), TextPointerAction::VirtualTarget);
+        assert_eq!(
+            text_pointer_action(
+                &[point.clone(), left_down.clone(), point.clone(), left_up.clone()],
+                true
+            ),
+            TextPointerAction::Refuse
+        );
+        assert_eq!(
+            text_pointer_action(
+                &[point.clone(), left_down.clone(), left_up.clone(), left_down, left_up],
+                true
+            ),
+            TextPointerAction::Refuse
+        );
+        assert_eq!(
+            text_pointer_action(
+                &[
+                    point,
+                    PlannedEvent::MouseDown { button: Button::Right },
+                    PlannedEvent::MouseUp { button: Button::Right }
+                ],
+                true
+            ),
+            TextPointerAction::Refuse
+        );
+    }
+
+    #[test]
+    fn remembered_virtual_field_never_falls_through_to_another_target() {
+        assert!(validate_virtual_field(true, false, false, false).is_ok());
+        assert!(
+            validate_virtual_field(false, false, false, false)
+                .unwrap_err()
+                .starts_with("off_target_window")
+        );
+        assert_eq!(
+            validate_virtual_field(true, true, false, false),
+            Err(crate::winlist::MAY_BE_PASSWORD)
+        );
+        assert!(validate_virtual_field(true, false, true, false).is_err());
+        assert!(
+            validate_virtual_field(true, false, false, true)
+                .unwrap_err()
+                .starts_with("background_focus")
+        );
+    }
+
+    #[test]
+    fn message_coordinates_never_wrap() {
+        assert_eq!(checked_point_lparam(-32768, 32767), Ok(point_lparam(-32768, 32767)));
+        assert!(checked_point_lparam(-32769, 10).is_err());
+        assert!(checked_point_lparam(10, 32768).is_err());
+    }
 
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {

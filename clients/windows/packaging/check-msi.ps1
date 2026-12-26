@@ -7,7 +7,7 @@
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
+  - the Start menu entry "Freefall" points at the native GUI in the install folder;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
@@ -65,7 +65,7 @@ if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($E
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\freefall-gui.exe", "bin\Freefall.ico", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -107,9 +107,30 @@ if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "bin\freefall-gui.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
+
+# Exercise the user's entry point, not just the existence of an exe. No task
+# or microphone is started, so this does not need provider credentials.
+$Gui = Start-Process -FilePath $Want -WorkingDirectory $InstallDir -PassThru
+try {
+  $Deadline = [DateTime]::UtcNow.AddSeconds(15)
+  do {
+    Start-Sleep -Milliseconds 100
+    $Gui.Refresh()
+    if ($Gui.HasExited) { throw "Freefall GUI exited before showing a window ($($Gui.ExitCode))" }
+  } until ($Gui.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -ge $Deadline)
+  if ($Gui.MainWindowHandle -eq 0) { throw "Freefall GUI did not show a window" }
+  Write-Host "Installed GUI opened a native window (no task or media started)"
+  if (-not $Gui.CloseMainWindow()) { throw "Freefall GUI rejected close" }
+  if (-not $Gui.WaitForExit(5000)) { throw "Freefall GUI did not close within 5 seconds" }
+} finally {
+  # Only the process started by this install test, never the user's apps.
+  if (-not $Gui.HasExited) { Stop-Process -Id $Gui.Id -Force }
+  $Gui.Dispose()
+}
+
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
