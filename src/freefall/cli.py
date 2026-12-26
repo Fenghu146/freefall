@@ -1776,6 +1776,7 @@ def build_parser() -> argparse.ArgumentParser:
     ia.add_argument("text")
     ist = isub.add_parser("set", help="replace every instruction with the lines of a text (blank lines dropped)")
     ist.add_argument("text")
+    isub.add_parser("set-stdin", help="replace instructions from a UTF-8 JSON string on stdin (desktop app)")
     ir = isub.add_parser("remove", help="remove instruction N (see the numbered list)")
     ir.add_argument("number", type=int)
     isub.add_parser("clear", help="forget all instructions")
@@ -1869,6 +1870,19 @@ def cmd_instructions(args) -> int:
         print(json.dumps({"ok": False, "error": message, "lines": [], "enabled": True}))
         return 2
     store = Instructions.in_data_dir(cfg.data_dir)
+    if args.instructions_cmd == "set-stdin":
+        try:
+            # An interrupted pipe must not clear or partially overwrite existing preferences.
+            raw = sys.stdin.buffer.read(65537)
+            if len(raw) > 65536:
+                raise ValueError
+            text = json.loads(raw.decode("utf-8"))
+            if not isinstance(text, str):
+                raise ValueError
+        except (ValueError, OSError, RecursionError):
+            print(json.dumps({"ok": False, "error": "invalid input", "lines": [], "enabled": False}))
+            return 2
+        args.instructions_cmd, args.text = "set", text
     if getattr(args, "json", False):
         return _instructions_json(args, cfg, store)
     try:

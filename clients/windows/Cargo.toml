@@ -23,6 +23,7 @@ path = "src/bin/fixture.rs"
 
 [dependencies]
 freefall-client-core.workspace = true
+serde_json.workspace = true
 
 # Microsoft's own projection of the Windows API, pinned exactly (Cargo.lock
 # holds every transitive crate with its checksum). Only the features used.
@@ -37,6 +38,8 @@ features = [
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_UI_Controls",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",

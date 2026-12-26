@@ -34,7 +34,8 @@ param(
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.3.1",
-  [string] $WixVersion = "5.0.2"
+  [string] $WixVersion = "5.0.2",
+  [switch] $Portable
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,12 +58,18 @@ Write-Host "1/4 client (release)"
 # below catches that.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
+$PreviousTarget = $env:CARGO_TARGET_DIR
 try {
+  $env:CARGO_TARGET_DIR = Join-Path $Root 'clients\target'
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-gui
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+  if ($Portable) {
+    & (Join-Path $Here 'link-portable.ps1')
+  }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
+  $env:CARGO_TARGET_DIR = $PreviousTarget
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
@@ -111,6 +118,7 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Windows Production PCA 2026 catalog
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -287,6 +295,12 @@ $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $P
 Write-Host "not signed ($($Unsigned.Count)):"
 $Unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($Stage.Length + 1))" }
 
+if ($Portable) {
+  Move-Item -LiteralPath (Join-Path $Stage 'bin\freefall-gui.exe') -Destination (Join-Path $Stage 'Freefall.exe')
+  Copy-Item -LiteralPath (Join-Path $Here 'README.zh-CN.txt') -Destination $Stage
+  Write-Host "Portable Windows app ready in $Stage"
+  return
+}
 Write-Host "4/4 MSI (WiX $WixVersion)"
 # Keep each pin in its own directory so changing -WixVersion or building
 # another release cannot silently reuse the previous wix.exe.

@@ -1501,6 +1501,7 @@ fn gui_executable_demo_opens_and_closes_native_windows_without_stealing_focus() 
     let mut gui = Proc(
         Command::new(env!("CARGO_BIN_EXE_freefall-gui"))
             .arg("--demo")
+            .args(["--lang", "en-US"])
             .spawn()
             .expect("start the real GUI executable"),
     );

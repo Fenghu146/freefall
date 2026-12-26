@@ -1,5 +1,20 @@
 # Freefall Windows：开发与调优手册
 
+## 本地验证版
+
+这条本地分支在 Fenghu146/freefall 的 `main@3b5087c` 上合并了 [#1](https://github.com/Fenghu146/freefall/pull/1)（4109035）和 [#2](https://github.com/Fenghu146/freefall/pull/2)（e49c7c6）。保留 Rust / Win32 桌面端和 Python 服务，复用 #1 的原生窗口与执行策略。#2 的自定义指令支持在主窗口读写，通过标准输入传递 UTF-8 JSON，避免将偏好内容写入命令行。指令启用时会随任务发给规划模型。
+
+界面交互参考 [Airspace](https://github.com/OmesDev/Airspace) 的顶部状态条与停止入口、[Kalino](https://github.com/anycua/kalino) 的本地运行和双语使用体验、[ZeroDive](https://github.com/ZeroTheGOAT/zero-dive) 的任务引导和紧凑设置面板。沿用 Freefall 的橙色和图标。界面语言可在右上角切换，也可在启动时指定 `--lang zh-Hans` 或 `--lang en-US`。语音识别语言和模型回复分别配置。
+
+在 Windows x64 上用 PowerShell 7、Rust MSVC、Windows 10/11 SDK 和 Python 3.13 从仓库根目录构建，再运行隔离验证。
+
+```powershell
+pwsh -File clients/windows/packaging/build-msi.ps1 -HostPython python -Portable
+python -I clients/windows/packaging/check-portable.py clients/windows/packaging/out/stage
+```
+
+将整个 `stage` 目录复制到目标位置后双击 `Freefall.exe`。测试使用临时配置目录和本地模拟模型，在第一次共享时选择拒绝。测试不会向外部模型发送请求。操作说明见 [便携包使用说明](../clients/windows/packaging/README.zh-CN.txt)。
+
 目标：保留用户 fork 的 Freefall 原生 Mac 身份与核心安全协议，在 Windows 上获得同样轻量、可打断、可用键盘/语音操作的桌面体验。不是另做一套模型、不是另一个 Glide，也不要求安装 Hex 或 Ollama。本文说明设计边界、修改入口及下一步，方便在 Windows 上逐项调整。
 
 ## 1. 先认识现有项目

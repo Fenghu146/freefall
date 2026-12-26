@@ -2,9 +2,12 @@
 //! and from the small shared Win32 utilities. The core remains shared with
 //! the terminal and Linux clients.
 mod launcher;
+mod locale;
 mod native;
 mod overlay;
+mod preferences;
 mod task;
+mod theme;
 
 pub use launcher::main;
 pub use native::show_error;

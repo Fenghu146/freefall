@@ -20,6 +20,7 @@ pub const FILE: &str = "client-consent.json";
 
 /// Shows the question and reads the answer; None when no one can answer.
 pub type Ask = Box<dyn FnMut(&str) -> Option<String>>;
+type Prompt = fn(&[String], &[&String], bool) -> String;
 
 /// Names the recipients and asks for a yes, once per recipient set.
 pub struct Gate {
@@ -30,6 +31,7 @@ pub struct Gate {
     /// Shows the question and reads the answer. None: no one can answer
     /// (no terminal, end of input).
     ask: Ask,
+    prompt: Option<Prompt>,
     /// What is shared and how to stop, printed once the user said yes.
     sharing: Option<String>,
 }
@@ -45,8 +47,15 @@ impl Gate {
             path,
             yes,
             ask,
+            prompt: None,
             sharing: None,
         }
+    }
+
+    /// Desktop clients render the actual recipients without parsing terminal prose.
+    pub fn with_prompt(mut self, render: Prompt) -> Self {
+        self.prompt = Some(render);
+        self
     }
 
     /// Print `line` (what is shared, how to stop) after the yes, not before
@@ -125,6 +134,10 @@ impl Gate {
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
             );
+            let question = match self.prompt {
+                Some(render) => render(recipients, if before.is_some() { &new } else { &[] }, microphone),
+                None => question,
+            };
             let answer = (self.ask)(&question);
             let yes = answer.as_deref().is_some_and(|a| {
                 let a = a.trim().to_ascii_lowercase();

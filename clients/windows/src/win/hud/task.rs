@@ -1,5 +1,6 @@
 //! Bridge from an explicit GUI task to the existing consent, model and input
 //! gates. This module runs on the session worker, not the window thread.
+use super::locale::{self, tr};
 use super::native::bounded;
 use crate::hud::Phase;
 use crate::win::{monitor, voice};
@@ -26,17 +27,12 @@ pub(super) enum WorkerEvent {
     Finished(Result<(), String>),
 }
 
-fn gui_gate(a: &Args, talk: bool, cancelled: Arc<AtomicBool>, tx: mpsc::SyncSender<WorkerEvent>) -> Gate {
+fn gui_gate(a: &Args, cancelled: Arc<AtomicBool>, tx: mpsc::SyncSender<WorkerEvent>) -> Gate {
     let scope = match &a.private {
-        Some(name) => format!("Only the windows of {name} (Private mode)"),
-        None => "Full screen (primary display 1)".to_string(),
+        Some(name) => format!("{} {name}", tr("Only windows of", "仅共享应用窗口")),
+        None => tr("Full primary display", "整个主屏幕").to_owned(),
     };
     let shown_scope = scope.clone();
-    let mic = if talk {
-        "\nMicrophone: audio will be recorded only after you accept and until Finish speech or Stop. It may be sent to the named speech service."
-    } else {
-        "\nMicrophone: off for this typed request."
-    };
     Gate::new(
         freefall_client_core::consent::default_path(),
         false,
@@ -46,8 +42,7 @@ fn gui_gate(a: &Args, talk: bool, cancelled: Arc<AtomicBool>, tx: mpsc::SyncSend
             if cancelled.load(Ordering::Acquire) || monitor::stop_requested() {
                 return Some("n".into());
             }
-            let explanation = question.split("Press Enter to accept").next().unwrap_or(question);
-            let explanation = format!("Capture scope: {shown_scope}.{mic}\n\n{explanation}\n\nChoose Yes to continue, or No to keep your screen and microphone private.");
+            let explanation = format!("{}　{shown_scope}\r\n\r\n{question}",tr("Capture scope", "共享范围"));
             let (answer, rx) = mpsc::sync_channel(1);
             if tx.send(WorkerEvent::Consent { question: explanation, answer }).is_err() {
                 return Some("n".into());
@@ -62,6 +57,7 @@ fn gui_gate(a: &Args, talk: bool, cancelled: Arc<AtomicBool>, tx: mpsc::SyncSend
             }
         }),
     )
+    .with_prompt(locale::disclosure)
     .sharing(format!("Freefall is sharing {scope} with the brain at {} until this run ends. Windows draws the capture border. Use Stop on the companion, or press Esc twice. The keyboard shortcut may be unavailable while an administrator window has focus; use the companion’s Stop control.", a.brain))
 }
 
@@ -127,14 +123,14 @@ pub(super) fn run_task(
             }
             events
         }),
-        consent: Some(gui_gate(&a, talk, stop, tx.clone())),
+        consent: Some(gui_gate(&a, stop, tx.clone())),
         owner_token: ensured.owner_token,
     };
     let output = |line: String| {
         if line.starts_with("Freefall is sharing ") {
             notify(WorkerEvent::Phase(
                 Phase::Sharing,
-                "Sharing approved · Esc twice to stop".into(),
+                tr("Sharing approved · Esc twice to stop", "已授权 · 连按两次 Esc 停止").into(),
             ));
         }
         notify(WorkerEvent::Output(bounded(&line, 1_500)));
@@ -152,7 +148,7 @@ pub(super) fn run_task(
         }
         Feedback::Brain(BrainEvent::ConfirmRequest(_)) => notify(WorkerEvent::Phase(
             Phase::Waiting,
-            "Sensitive action blocked by this Windows client".into(),
+            tr("Sensitive action blocked by this Windows client", "已阻止敏感操作").into(),
         )),
         Feedback::GuidePoint { x, y } => notify(WorkerEvent::Point(x, y)),
         Feedback::CaptureSent => notify(WorkerEvent::CaptureSent),

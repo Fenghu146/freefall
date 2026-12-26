@@ -541,6 +541,7 @@ name = "freefall-windows"
 version = "0.3.1"
 dependencies = [
  "freefall-client-core",
+ "serde_json",
  "windows",
 ]
 

@@ -3,6 +3,7 @@ preferences for every app reach the model on each turn, stay capped, can be
 turned off, and never weaken safety."""
 
 import asyncio
+import io
 import json
 import sys
 
@@ -286,6 +287,18 @@ def test_cli_adds_lists_sets_removes_and_clears(cli, tmp_path):
     assert cli("clear")[0] == 0
     assert "no instructions yet" in cli()[1]
     assert not (tmp_path / "data" / "instructions.json").exists()
+
+
+def test_desktop_pipe_accepts_unicode_and_preserves_instructions_after_a_truncated_write(cli, monkeypatch):
+    def send(payload):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+        return cli("--json", "set-stdin")
+
+    code, out, _ = send(json.dumps("请使用简体中文\nKeep filenames", ensure_ascii=False).encode())
+    assert code == 0 and json.loads(out)["lines"] == ["请使用简体中文", "Keep filenames"]
+    for invalid in (b"", b'"trunca', b"null", b"\xff", b'""' + b" " * 65536):
+        assert send(invalid)[0] != 0
+    assert json.loads(cli("--json", "list")[1])["lines"] == ["请使用简体中文", "Keep filenames"]
 
 
 def test_cli_reports_a_refused_instruction(cli):

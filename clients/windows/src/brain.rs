@@ -33,7 +33,15 @@ pub const STOP_WAIT: Duration = Duration::from_secs(5);
 /// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
 /// None outside an install (a cargo build, a copied binary).
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
+    // Portable Freefall.exe lives at the root. Never look above that folder
+    // for an interpreter if the user copied just the GUI out of the package.
+    let dir = exe.parent()?;
+    let root = if exe.file_name()?.eq_ignore_ascii_case("Freefall.exe") {
+        dir
+    } else {
+        dir.parent()?
+    };
+    let python = root.join("brain").join("python").join("python.exe");
     python.is_file().then_some(python)
 }
 
@@ -336,6 +344,11 @@ mod tests {
         assert_eq!(bundled_python(&exe), None, "no python.exe yet");
         std::fs::write(python.join("python.exe"), b"").unwrap();
         assert_eq!(bundled_python(&exe), Some(python.join("python.exe")));
+        assert_eq!(
+            bundled_python(&root.join("Freefall.exe")),
+            Some(python.join("python.exe"))
+        );
+        assert_eq!(bundled_python(&root.join("bin/Freefall.exe")), None);
         assert_eq!(bundled_python(Path::new("freefall-windows.exe")), None);
         std::fs::remove_dir_all(&root).unwrap();
     }

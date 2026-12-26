@@ -1,4 +1,5 @@
 //! Nonactivating companion windows and event-driven GDI renderer.
+use super::locale::{phase_label, tr};
 use super::native::*;
 use super::{ACTION_MESSAGE, ACTION_MIC, ACTION_OPEN, ACTION_STOP, MAIN_WINDOW};
 use crate::hud::{self, BoxPx, Phase};
@@ -190,7 +191,10 @@ impl HudWindows {
     }
 
     pub fn set_phase(&self, phase: Phase, detail: &str) {
-        let value = format!("{}\n{}", phase.label(), bounded(detail, 2_000));
+        unsafe {
+            SetWindowLongPtrW(self.status, GWLP_USERDATA, phase.color() as isize);
+        }
+        let value = format!("{}\n{}", phase_label(phase), bounded(detail, 2_000));
         set_text(self.status, &value);
         // SAFETY: repaint only the status; no full-screen animation timer.
         unsafe {
@@ -200,14 +204,28 @@ impl HudWindows {
 
     pub(super) fn controls(&self, voice: bool, active: bool) -> Result<(), String> {
         self.voice.set(voice);
+        // Actions and colours never depend on translated window text.
+        unsafe {
+            SetWindowLongPtrW(
+                self.control,
+                GWLP_USERDATA,
+                if voice {
+                    ACTION_MIC
+                } else if active {
+                    ACTION_STOP
+                } else {
+                    ACTION_OPEN
+                } as isize,
+            );
+        }
         set_text(
             self.control,
             if voice {
-                "Finish speech | Stop"
+                tr("Finish speech | Stop", "结束录音 | 停止")
             } else if active {
-                "Stop"
+                tr("Stop", "停止")
             } else {
-                "Open"
+                tr("Open", "打开")
             },
         );
         if unsafe { IsWindowVisible(self.status).as_bool() } {
@@ -343,7 +361,15 @@ fn is_class(hwnd: HWND, expected: &str) -> bool {
     String::from_utf16_lossy(&name[..n]) == expected
 }
 
-fn draw_text(hdc: HDC, rc: RECT, text: &str, rgb: u32, dpi: u32, typography: (i32, i32), flags: DRAW_TEXT_FORMAT) {
+pub(super) fn draw_text(
+    hdc: HDC,
+    rc: RECT,
+    text: &str,
+    rgb: u32,
+    dpi: u32,
+    typography: (i32, i32),
+    flags: DRAW_TEXT_FORMAT,
+) {
     let mut buf: Vec<u16> = text.encode_utf16().collect();
     if buf.is_empty() {
         return;
@@ -361,7 +387,7 @@ fn draw_text(hdc: HDC, rc: RECT, text: &str, rgb: u32, dpi: u32, typography: (i3
     }
 }
 
-fn fill(hdc: HDC, rect: &RECT, rgb: u32) {
+pub(super) fn fill(hdc: HDC, rect: &RECT, rgb: u32) {
     // SAFETY: transient brush used while painting only.
     unsafe {
         let brush = CreateSolidBrush(color(rgb));
@@ -446,11 +472,19 @@ fn paint(hwnd: HWND) {
             let label = window_text(hwnd);
             fill(dc, &r, hud::SURFACE);
             let style = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-            if label.contains('|') {
+            if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == ACTION_MIC as isize {
                 let right = (r.right * 3) / 5;
                 let left = RECT { right, ..r };
                 let rr = RECT { left: right, ..r };
-                draw_text(dc, left, "Finish speech", hud::INK, dp, (12, 600), style);
+                draw_text(
+                    dc,
+                    left,
+                    tr("Finish speech", "结束录音"),
+                    hud::INK,
+                    dp,
+                    (12, 600),
+                    style,
+                );
                 fill(
                     dc,
                     &RECT {
@@ -461,13 +495,17 @@ fn paint(hwnd: HWND) {
                     },
                     0x4B4D56,
                 );
-                draw_text(dc, rr, "Stop", hud::CUTAWAY, dp, (13, 600), style);
+                draw_text(dc, rr, tr("Stop", "停止"), hud::CUTAWAY, dp, (13, 600), style);
             } else {
                 draw_text(
                     dc,
                     r,
                     &label,
-                    if label == "Stop" { hud::CUTAWAY } else { hud::INK },
+                    if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == ACTION_STOP as isize {
+                        hud::CUTAWAY
+                    } else {
+                        hud::INK
+                    },
                     dp,
                     (14, 600),
                     style,
@@ -477,12 +515,7 @@ fn paint(hwnd: HWND) {
             fill(dc, &r, hud::SURFACE);
             let title = window_text(hwnd);
             let (phase, detail) = title.split_once('\n').unwrap_or((&title, ""));
-            let accent = match phase {
-                "Error" => hud::CUTAWAY,
-                "Done" | "Stopped" => hud::LANDED,
-                "Stopping…" | "Waiting" => hud::HOLD,
-                _ => hud::CANOPY,
-            };
+            let accent = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32;
             disc(dc, px(18), r.bottom / 2, px(5), accent);
             let body = RECT {
                 left: px(30),
@@ -528,15 +561,15 @@ extern "system" fn paint_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST if !is_class(hwnd, "FreefallHudControl") => LRESULT(HTTRANSPARENT as isize),
         WM_LBUTTONUP if is_class(hwnd, "FreefallHudControl") => {
-            let label = window_text(hwnd);
+            let control = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as usize;
             let mut rect = RECT::default();
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
             // This window alone is interactive, with no SetCapture or focus.
             // Stop is always at far right; model cannot dismiss its own consent.
             let x = (lp.0 & 0xffff) as i16 as i32;
-            let action = if label == "Open" {
+            let action = if control == ACTION_OPEN {
                 ACTION_OPEN
-            } else if label.contains('|') && x < rect.right * 3 / 5 {
+            } else if control == ACTION_MIC && x < rect.right * 3 / 5 {
                 ACTION_MIC
             } else {
                 ACTION_STOP
