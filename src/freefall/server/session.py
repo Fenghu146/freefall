@@ -1263,7 +1263,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
                 max_seconds=cfg.max_seconds,
-                max_tokens=cfg.max_tokens,
+                max_tokens=cfg.planner_tokens(provider),
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,

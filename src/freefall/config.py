@@ -182,6 +182,7 @@ def check_base_url(vendor: str, url: str) -> None:
 # The repeat detector and Esc twice still stop a run that goes nowhere.
 DEFAULT_MAX_TURNS = 6
 DRIVE_MAX_TURNS = 10
+MINIMAX_FLASH_ROUTE = "openai-compatible:minimax-code/MiniMax-M3.1-Flash"
 
 
 @dataclass
@@ -356,6 +357,19 @@ class Config:
         if env_name in envs:
             envs.remove(env_name)
         envs.insert(0, env_name)
+
+    def planner_tokens(self, provider: str | None = None) -> int:
+        """Budget for one planner reply, including any reasoning tokens."""
+        # MiniMax can spend the entire default on reasoning before emitting a
+        # single command. Keep explicit limits, including an explicit 600.
+        spec = (provider or self.provider).casefold()
+        if (
+            spec == MINIMAX_FLASH_ROUTE.casefold()
+            and "max_tokens" not in self.named
+            and self.max_tokens == Config.max_tokens
+        ):
+            return 3072
+        return self.max_tokens
 
     def turns_for(self, mode: str) -> int:
         """The turn limit for a run in `mode` (dry-run, background, drive,

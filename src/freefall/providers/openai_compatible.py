@@ -7,7 +7,7 @@ from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
-from ..config import _is_loopback
+from ..config import MINIMAX_FLASH_ROUTE, _is_loopback
 from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -81,6 +81,10 @@ class OpenAICompatibleProvider:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
+        elif self.name.casefold() == MINIMAX_FLASH_ROUTE.casefold():
+            # This gateway may spend the whole response on reasoning. Request
+            # a direct reply in both the gateway and upstream API dialects.
+            p.update(reasoning_effort="none", thinking={"type": "disabled"})
         return p
 
     async def stream(

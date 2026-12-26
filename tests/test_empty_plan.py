@@ -5,6 +5,7 @@ import asyncio
 import httpx
 import pytest
 
+from freefall.config import Config, load_config
 from freefall.providers import _http
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
 from test_brain import make
@@ -15,6 +16,42 @@ COMMAND = 'data: {"choices":[{"delta":{"content":"done \\"ready\\""}}]}\n\n'
 USAGE = 'data: {"choices":[],"usage":{"prompt_tokens":7}}\n\n'
 EMPTY_AT_LIMIT = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
 END = "data: [DONE]\n\n"
+
+
+def test_minimax_planner_budget_respects_explicit_limits_and_provider_switches(monkeypatch, tmp_path):
+    route = "openai-compatible:minimax-code/MiniMax-M3.1-Flash"
+    cfg = Config(provider=route)
+    assert cfg.planner_tokens() == 3072
+    assert cfg.planner_tokens("openai-compatible:other") == 600
+    assert Config(provider="fake:demo").planner_tokens(route) == 3072
+    assert Config(provider=route, max_tokens=900).planner_tokens() == 900
+    path = tmp_path / "config.toml"
+    path.write_text(f'provider = "{route}"\nmax_tokens = 600\n')
+    monkeypatch.delenv("FREEFALL_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
+    assert load_config(path).planner_tokens() == 600
+    monkeypatch.setenv("FREEFALL_MAX_TOKENS", "1024")
+    assert load_config(path).planner_tokens() == 1024
+
+
+def test_reasoning_is_never_executed_as_a_command(monkeypatch):
+    reasoning = 'data: {"choices":[{"delta":{"reasoning_content":"click 100 100"}}]}\n\n'
+    result = plan(monkeypatch, reasoning + EMPTY_AT_LIMIT + END)
+    assert result.status == "error" and result.commands == 0
+    result = plan(monkeypatch, reasoning + COMMAND + END)
+    assert result.status == "done" and result.commands == 1 and result.summary == "ready"
+
+
+def test_minimax_direct_reply_only_applies_to_that_route_without_an_effort_override():
+    model = "minimax-code/MiniMax-M3.1-Flash"
+    provider = OpenAICompatibleProvider(model, None, "https://example.invalid")
+    payload = provider.payload([], [], 3072)
+    assert payload["reasoning_effort"] == "none" and payload["thinking"] == {"type": "disabled"}
+    provider = OpenAICompatibleProvider(model, None, "https://example.invalid", reasoning_effort="high")
+    payload = provider.payload([], [], 3072)
+    assert payload["reasoning_effort"] == "high" and "thinking" not in payload
+    other = OpenAICompatibleProvider("another-model", None, "https://example.invalid").payload([], [], 600)
+    assert "reasoning_effort" not in other and "thinking" not in other
 
 
 def plan(monkeypatch, body, *, stop=False):

@@ -20,6 +20,8 @@ Fenghu146/freefall · PR #1 + PR #2 · 仅本地合并
    此文件只填一行 OpenAI 兼容网关的模型 ID，不要填写密钥、网址或服务前缀。
    网关地址与密钥仍沿用原配置。移走此文件并重启即可恢复原模型。
    显式设置的 FREEFALL_PROVIDER 优先级最高。命令行工具不读取此文件。
+   MiniMax M3.1 Flash（minimax-code 路径）默认请求直接回答，每轮最多 3072 个输出
+   token，复杂任务可能更耗时或增加费用。手动设置的 max_tokens 和推理强度优先。
    语音识别需单独配置 FREEFALL_STT，切换规划模型不会开启语音。
    云端模型需要对应服务的 API 密钥，可能收费。本包没有内置密钥或模型。
    例如已安装带视觉能力的 Ollama 模型时，可在便携包目录打开 PowerShell 运行
