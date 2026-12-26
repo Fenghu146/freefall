@@ -259,6 +259,16 @@ freefall doctor --stt whisper-local --stt-language es   # does the local server 
 
 Use a multilingual model (not `.en`) for other languages, and `-l auto` (the server's own default is English). Another port: `FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`. `--stt-language` takes an ISO 639-1 code (`es`, `fr`, `de`, `pt-BR`, `ar`, `hi`, `zh`, `ja`, `ko`, `ru` ...).
 
+Standing instructions are preferences the model follows in every app, like Skydive's Custom instructions ("Use Apple Mail for email", "Always answer in French"). They are sent with every planner turn and with Live's system prompt, never written to run logs, and they never turn confirmations off. Up to 10 lines, 300 characters each, 1500 in all; stored in `~/.freefall/instructions.json`. Set `instructions = false` in the config to never send them:
+
+```bash
+freefall instructions add "Use Apple Mail for email"
+freefall instructions list                                                # numbered
+freefall instructions remove 1                                           # or: freefall instructions clear
+freefall instructions set "Use Apple Mail for email
+Always answer in French"
+```
+
 Per-app notes are instructions the model follows in one app only. They are sent with a request only while that app is the target app or in front, never for other apps, and they never turn confirmations off. Up to 10 apps, 5 notes each; stored in `~/.freefall/app-notes.json`. In the app: Settings > Privacy > Notes for one app, which lists the apps that are running under the names your Mac gives them (so on a French Mac, Mail is Courrier). Set `app_notes = false` in the config to never send them:
 
 ```bash
@@ -483,8 +493,8 @@ Measured from the end of speech to feedback, the first action and the first answ
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS, Windows and Linux (Windows and Linux in preview) | macOS | macOS and Windows |
-| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
+| Platforms | macOS, Windows and Linux (Windows and Linux in preview) | macOS 26+ and Windows 10 2004+ (Windows since 18 Dec 2026) | macOS and Windows |
+| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month, or Business Premium; shares plan usage with ChatGPT Work and Codex | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
 
@@ -540,8 +550,8 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your standing instructions and your notes for the app in use | Once per planning turn |
+| Live model (Google by default, or OpenAI) | Voice, screen and your standing instructions | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 

@@ -117,9 +117,10 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
-        # Per-app notes go into the planner prompt: a user who turned them off
-        # keeps them off whatever a cloned repo says.
+        # Per-app notes and standing instructions go into the planner prompt: a
+        # user who turned them off keeps them off whatever a cloned repo says.
         "app_notes",
+        "instructions",
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
@@ -293,6 +294,11 @@ class Config:
     # model only for the app they are written for. False: never sent. A
     # client can turn them off per session (session.create `app_notes: false`).
     app_notes: bool = True
+    # The user's standing instructions (data_dir/instructions.json, `freefall
+    # instructions`): sent to the model on every turn, like Skydive's Custom
+    # instructions. False: never sent. A client can turn them off per session
+    # (session.create `instructions: false`).
+    instructions: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

@@ -128,6 +128,41 @@ def test_not_stop_words(text):
     assert not is_stop(text)
 
 
+# #3081: a script written without spaces arrives as one token, so "停停停！"
+# and "やめてやめて" used to miss the repeated-word rule and start a new task
+# while the running one went on.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "停停",
+        "停停停！",
+        "停，停停！",
+        "停停、停！",
+        "停 停停",
+        "やめてやめて",
+        "やめてやめてやめて",
+        "停止停止",
+        "멈춰멈춰",
+    ],
+)
+def test_unspaced_repeated_stop_words(text):
+    assert is_stop(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "停停停停",  # four copies are past the two- or three-repeat limit
+        "やめてやめてやめてやめて",
+        "取消取消订阅",  # a request, not a repeated stop word
+        "停止停止播放",
+        "stopstop",  # `stop` is a spaced script: two words need the space
+    ],
+)
+def test_not_unspaced_repeated_stop_words(text):
+    assert not is_stop(text)
+
+
 # -------------------------------------------------------- through the wire
 class Client:
     def __init__(self, ws):

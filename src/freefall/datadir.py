@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app_notes import FILE_NAME as NOTES_FILE
+from .instructions import FILE_NAME as INSTRUCTIONS_FILE
 
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
@@ -113,6 +114,24 @@ def _notes_problem(path: Path) -> str:
     return ""
 
 
+def _instructions_problem(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"cannot be read ({exc.strerror or type(exc).__name__})"
+    if not text.strip():
+        return ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "is not valid JSON (fix or delete it, or run: freefall instructions clear)"
+    if not isinstance(data, dict) or not isinstance(data.get("lines"), list):
+        return "has no instructions list (fix or delete it, or run: freefall instructions clear)"
+    return ""
+
+
 def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
@@ -147,6 +166,16 @@ def stores(data_dir: str | Path) -> list[Store]:
     folder = Path(data_dir).expanduser()
     out: list[Store] = []
 
+    instructions = folder / INSTRUCTIONS_FILE
+    if instructions.exists():
+        out.append(
+            Store(
+                INSTRUCTIONS_FILE,
+                "standing instructions",
+                _tree_size(instructions),
+                _instructions_problem(instructions),
+            )
+        )
     notes = folder / NOTES_FILE
     if notes.exists():
         out.append(Store(NOTES_FILE, "per-app notes", _tree_size(notes), _notes_problem(notes)))
