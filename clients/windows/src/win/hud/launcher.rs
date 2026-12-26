@@ -791,6 +791,11 @@ fn labels(hwnd: HWND) {
     ] {
         set_child_text(hwnd, id, tr(en, cn));
     }
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(Some(model)) = crate::brain::portable_model(&exe)
+    {
+        set_child_text(hwnd, 208, &format!("{}  {model}", tr("Gateway model", "网关模型")));
+    }
     if let Some(combo) = child_handle(hwnd, MODE_SELECT) {
         unsafe {
             let current = SendMessageW(combo, CB_GETCURSEL, None, None).0.max(0);

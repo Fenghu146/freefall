@@ -146,7 +146,13 @@ def next_step(exc: BaseException) -> str | None:
     """What the user can do about a failed model call, in one sentence."""
     for e in _chain(exc):
         status = _status(e)
-        if status in (401, 403):
+        if status in (402, 403) and re.search(
+            r"\bsubscription (?:has |is )?(?:ended|expired|inactive)\b", str(e), re.IGNORECASE
+        ):
+            return "The model subscription has ended. Choose an available model or renew the subscription."
+        if status == 403:
+            return "Access to this model was denied. Check your plan and model permissions or choose another model."
+        if status == 401:
             return "Re-enter the key in Settings > Models (or check the key variable for the command line)."
         if status == 429:
             return "Wait a minute or pick another model."

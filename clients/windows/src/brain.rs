@@ -287,21 +287,30 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
         owner_token: None,
     };
     let addr = freefall_client_core::transport::loopback_addr(url)?;
+    let model = portable_model(exe)?;
+    let busy = "Close the existing Freefall brain before using this portable model.";
     // The launcher's brain, while it still listens. If it has gone (its
     // window was closed), start our own below with a fresh token, as when no
     // launcher was involved.
     if let Some(token) = launcher
         && listening(addr)
     {
+        if model.is_some() {
+            return Err(busy.into());
+        }
         return Ok(Ensured {
             owner_token: Some(token),
             ..unverified()
         });
     }
     let Some(python) = bundled_python(exe) else {
+        if model.is_some() {
+            return Err("The portable model needs the bundled brain folder.".into());
+        }
         return Ok(unverified());
     };
     match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
+        Place::Use(_) if model.is_some() => Err(busy.into()),
         Place::Use(_) => Ok(unverified()),
         Place::Start { addr, moved } => {
             if let Some(note) = moved {
@@ -309,7 +318,11 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let mut cmd = command(&python, addr, &token);
+            if let Some(id) = model {
+                cmd.env("FREEFALL_PROVIDER", format!("openai-compatible:{id}"));
+            }
+            let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),
@@ -317,6 +330,32 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             })
         }
     }
+}
+
+/// Optional model ID beside the portable GUI. The configured gateway, key,
+/// speech settings and CLI are unchanged. Explicit environment overrides win.
+pub fn portable_model(exe: &Path) -> Result<Option<String>, String> {
+    if std::env::var_os("FREEFALL_PROVIDER").is_some()
+        || !exe
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Freefall.exe"))
+    {
+        return Ok(None);
+    }
+    let path = exe.with_extension("model.txt");
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_model(&text).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Freefall.model.txt: {e}")),
+    }
+}
+
+fn parse_model(text: &str) -> Result<String, String> {
+    let id = text.trim_start_matches('\u{feff}').trim();
+    if id.is_empty() || id.len() > 160 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c)) {
+        return Err("Invalid model ID in Freefall.model.txt".into());
+    }
+    Ok(id.to_owned())
 }
 
 /// The hint added to "cannot reach the brain" when this client did not
@@ -332,6 +371,14 @@ mod tests {
 
     fn free_addr() -> SocketAddr {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    }
+
+    #[test]
+    fn portable_model_is_a_single_id_not_a_url_or_options() {
+        assert_eq!(parse_model("\u{feff}vendor/Model-1.0\r\n").unwrap(), "vendor/Model-1.0");
+        for bad in ["", "https://server", "a\nb", "x --yes", "openai:model"] {
+            assert!(parse_model(bad).is_err());
+        }
     }
 
     #[test]

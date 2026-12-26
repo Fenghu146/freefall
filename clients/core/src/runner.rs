@@ -379,6 +379,15 @@ pub fn run_with_feedback_audio(
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
+        // A loopback gateway can forward different models to different
+        // companies. Its generic approval cannot cover a new route.
+        if let Some(id) = created
+            .provider
+            .as_deref()
+            .and_then(|p| p.strip_prefix("openai-compatible:"))
+        {
+            recipients.push(format!("OpenAI-compatible / {id}"));
+        }
         gate.check_media(&recipients, &mut output, audio.is_some())?;
     }
     c.poll_user()?;
@@ -917,6 +926,29 @@ mod tests {
         assert_eq!(err, "no screen sent: you did not accept");
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn changing_a_gateway_model_requires_consent_before_the_first_frame() {
+        let path = consent_file("gateway");
+        for (route, answer) in [("vendor/first", "y\n"), ("vendor/second", "n\n")] {
+            let mut created = anthropic_brain();
+            created["provider"] = format!("openai-compatible:{route}").into();
+            let (url, brain) = stub_brain(created);
+            let args = parse_args(&s(&["--brain", &url, "--text", "hi", "--seconds", "5"])).unwrap();
+            let (hooks, asked) = real_hooks(&path, &[Some(answer)]);
+            let result = run_with_output("test", &args, fakes::backends(None).0, hooks, |_| {});
+            let got = brain.join().unwrap();
+            assert!(asked.borrow()[0].contains(route));
+            if route == "vendor/first" {
+                result.unwrap();
+                assert!(got.frames >= 1);
+            } else {
+                assert_eq!(result.unwrap_err(), "no screen sent: you did not accept");
+                assert_eq!(got.frames, 0);
+            }
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

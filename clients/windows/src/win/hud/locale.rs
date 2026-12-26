@@ -113,6 +113,25 @@ pub(super) fn error(raw: &str) -> &str {
         return raw;
     }
     match raw {
+        "task stopped" => "任务已停止。",
+        "Close the existing Freefall brain before using this portable model." => {
+            "请先关闭已运行的 Freefall 服务，再使用便携版指定的模型。"
+        }
+        "The portable model needs the bundled brain folder." => "请将 brain 文件夹放在 Freefall.exe 所在目录。",
+        "Invalid model ID in Freefall.model.txt" => "请检查 Freefall.model.txt，只填写一行模型 ID。",
+        _ if raw.starts_with("Model call failed (") && raw.contains("subscription has ended") => {
+            if raw.contains("OpenCode Go") {
+                "OpenCode Go 订阅已结束。请切换到可用模型，或续订后重试。"
+            } else {
+                "模型订阅已结束。请切换到可用模型，或续订后重试。"
+            }
+        }
+        _ if raw.starts_with("Model call failed (") && raw.contains("HTTP 403") => {
+            "模型拒绝访问（403）。请检查订阅和模型权限，或切换模型。"
+        }
+        _ if raw.starts_with("Model call failed (") && raw.contains("HTTP 401") => {
+            "模型认证失败（401）。请检查相应服务的密钥或登录状态。"
+        }
         "--text needs a non-empty request" => "请先输入任务，或点击“语音”开始说话。",
         "no screen sent: you did not accept" => "已拒绝共享，未发送屏幕画面。",
         _ if raw.starts_with("background mode acts on one app") => {
@@ -134,6 +153,8 @@ mod tests {
         let recipients = vec!["测试服务".to_string(), "Example".to_string()];
         for lang in ["zh-Hans", "en-US"] {
             initialize(Some(lang)).unwrap();
+            let msg = "Model call failed (openai-compatible:auto/test): HTTP 403 from 127.0.0.1: Your OpenCode Go subscription has ended.";
+            assert!(error(msg).contains(tr("has ended", "订阅已结束")));
             let text = disclosure(&recipients, &[&recipients[1]], false);
             assert!(text.contains("测试服务") && text.matches("Example").count() == 2);
             assert!(text.contains(tr("stays off", "不会打开")));

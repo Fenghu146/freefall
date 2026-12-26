@@ -133,8 +133,17 @@ def test_once_per_turn_a_later_turn_may_retry_too():
     assert result.status != "error", result.error
 
 
+def test_expired_gateway_subscription_is_not_a_bad_key_or_a_retry():
+    exc = ProviderError("HTTP 403 from 127.0.0.1: OpenCode Go: Your OpenCode Go subscription has ended.")
+    result, provider, _, waits = run(exc)
+    assert len(provider.calls) == 1 and not waits
+    assert result.error.startswith("The model subscription has ended.")
+    assert "Re-enter" not in result.error and "OpenCode Go" in result.error
+
+
 def test_next_steps_by_cause():
-    assert next_step(ProviderError("x", status=403)).startswith("Re-enter the key")
+    assert next_step(ProviderError("x", status=403)).startswith("Access to this model was denied")
+    assert next_step(ProviderError("subscription expired", status=402)).startswith("The model subscription")
     assert next_step(ProviderError("x", status=429)) == "Wait a minute or pick another model."
     assert next_step(ProviderError("HTTP 500 from x: boom")) == "Try again in a minute or pick another model."
     assert next_step(httpx.ConnectTimeout("slow", request=REQ)) == "Check your connection or proxy, then try again."

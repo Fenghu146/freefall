@@ -48,7 +48,7 @@ def address():
         return f"ws://127.0.0.1:{sock.getsockname()[1]}/v1/session"
 
 
-def launch(gui, env):
+def launch(gui, env, model=None):
     with subprocess.Popen([gui, "--lang", "zh-Hans", "--brain", address()], env=env) as proc:
         try:
             main = wait_for(lambda: find(proc.pid, "FreefallLauncher"))
@@ -68,6 +68,10 @@ def launch(gui, env):
                 wait_for(lambda: user.IsWindowEnabled(control(112)) and user.IsWindowVisible(control(112)))
 
             assert read(control(104)) == "开始任务"
+            if model:
+                assert model in read(control(208))
+            else:
+                assert "本地演示" in read(control(208))
             click(104)
             assert "请先输入" in read(control(106))
             click(110)
@@ -92,12 +96,14 @@ def launch(gui, env):
             user.PostMessageW(button, 0x202, 0, 0)  # WM_LBUTTONUP on the demo's own Open button
             wait_for(lambda: user.IsWindowVisible(main))
             assert not user.IsWindowVisible(status)
-            # This is a new profile, a loopback demo model, and a denial before the first frame.
+            # Deny before the first frame in this isolated profile.
             user.SendMessageW(control(101), 12, 0, "测试共享提示")
             click(104)
             wait_for(lambda: user.IsWindowVisible(main) and read(control(107)) == "拒绝")
             question = read(control(106))
             assert "整个主屏幕" in question and "接收方" in question and "自定义指令" in question
+            if model:
+                assert model in question, question
             click(107)
             wait_for(lambda: read(button) == "打开")
             user.PostMessageW(button, 0x202, 0, 0)
@@ -130,3 +136,15 @@ if __name__ == "__main__":
         assert not (Path(tmp) / ".freefall" / "client-consent.json").exists()
         assert (Path(tmp) / "Freefall" / "ui-language.txt").read_text() == "zh-Hans"
         assert (Path(tmp) / "instructions.json").is_file()
+    model_file = gui.with_suffix(".model.txt")
+    if model_file.exists():
+        model = model_file.read_text(encoding="utf-8-sig").strip()
+        assert model
+        with tempfile.TemporaryDirectory() as tmp:
+            env.update(APPDATA=tmp, USERPROFILE=tmp, HOME=tmp, FREEFALL_DATA_DIR=tmp)
+            env.pop("FREEFALL_PROVIDER")
+            # No external gateway, even if a consent regression lets a request through.
+            env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = "http://127.0.0.1:1/v1"
+            launch(gui, env, model)
+            assert not (Path(tmp) / ".freefall" / "client-consent.json").exists()
+            print(f"Portable model shown in launcher and session approval, sharing declined: {model}", flush=True)

@@ -135,6 +135,7 @@ pub(super) fn run_task(
         }
         notify(WorkerEvent::Output(bounded(&line, 1_500)));
     };
+    let mut last_model_error = None;
     let feedback = |event: Feedback<'_>| match event {
         Feedback::Brain(BrainEvent::Label(label)) => {
             notify(WorkerEvent::Phase(
@@ -144,6 +145,9 @@ pub(super) fn run_task(
         }
         Feedback::Brain(BrainEvent::Say(say)) => notify(WorkerEvent::Caption(bounded(&say.text, 4_000))),
         Feedback::Brain(BrainEvent::Error(error)) => {
+            if error.message.starts_with("Model call failed (") {
+                last_model_error = Some(bounded(&error.message, 1_000));
+            }
             notify(WorkerEvent::Phase(Phase::Error, bounded(&error.message, 1_000)))
         }
         Feedback::Brain(BrainEvent::ConfirmRequest(_)) => notify(WorkerEvent::Phase(
@@ -183,6 +187,15 @@ pub(super) fn run_task(
     if was_recording {
         let _ = tx.send(WorkerEvent::Mic(false));
     }
+    // A generic task.stopped follows the detailed model error. Keep the
+    // first actionable diagnosis visible after the worker and HUD finish.
+    let result = result.map_err(|reason| {
+        if reason == "task stopped" {
+            last_model_error.unwrap_or(reason)
+        } else {
+            reason
+        }
+    });
     match &mut started {
         Some(brain) => result.map_err(|e| match brain.exited() {
             Some(why) => format!("{e}\n{why}"),

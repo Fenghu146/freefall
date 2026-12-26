@@ -312,6 +312,8 @@ def failure_message(result) -> str:
     status in plain words, plus the error when there is one (keys scrubbed,
     one line). "without verification" is kept for a model that said done
     without the screen showing it."""
+    if result.status == "stuck":
+        load_task_modules()  # REFUSED_STUCK, even when called outside Session.create
     reason = " ".join(redact(result.error or "").split())
     # A provider's own words ("Gemini ran out of output tokens ...", "HTTP
     # 400 from ...: ...") read better without the exception's class name.

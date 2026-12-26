@@ -15,9 +15,12 @@ Fenghu146/freefall · PR #1 + PR #2 · 仅本地合并
    默认保存在 %USERPROFILE%\.freefall\instructions.json。
    启用后会随每次任务发给规划模型，请勿填写密码或密钥。
    删除所有内容后保存需要再次确认。
-4. 真实任务沿用 Freefall 的模型配置。默认配置文件为
-   %USERPROFILE%\.config\freefall\config.toml，也可通过环境变量设置。
-   规划模型使用 FREEFALL_PROVIDER，语音识别使用 FREEFALL_STT。
+4. 真实任务使用 %USERPROFILE%\.config\freefall\config.toml 中的服务设置。
+   如果 Freefall.exe 旁有 Freefall.model.txt，便携版界面会优先使用其中的模型。
+   此文件只填一行 OpenAI 兼容网关的模型 ID，不要填写密钥、网址或服务前缀。
+   网关地址与密钥仍沿用原配置。移走此文件并重启即可恢复原模型。
+   显式设置的 FREEFALL_PROVIDER 优先级最高。命令行工具不读取此文件。
+   语音识别需单独配置 FREEFALL_STT，切换规划模型不会开启语音。
    云端模型需要对应服务的 API 密钥，可能收费。本包没有内置密钥或模型。
    例如已安装带视觉能力的 Ollama 模型时，可在便携包目录打开 PowerShell 运行
    $env:FREEFALL_PROVIDER = "ollama:你的模型名"
@@ -28,7 +31,8 @@ Fenghu146/freefall · PR #1 + PR #2 · 仅本地合并
 “引导”只指示位置。“预演”只显示计划。这两种真实任务仍需共享画面。
 “后台”仅对指定应用操作，可能改变内容。建议用空白记事本测试。
 限定应用框留空表示整个主屏幕。输入 notepad.exe 可缩小到记事本窗口。
-首次授权前核对接收方。已有的文字共享授权可能复用，可点击“重置共享授权”清除。
+本机网关可能将画面和文字转发给云端模型。首次使用或切换网关模型时请核对接收方。
+已有的文字共享授权可能复用，可点击“重置共享授权”清除。
 语音会重新询问。请在 Windows 隐私设置中允许桌面应用访问麦克风。
 点击悬浮条“停止”或连按两次 Esc。管理员窗口在前台时请使用“停止”按钮。
 全局控制（Drive）和全双工 Live 仍未启用。模型回复及部分技术诊断保留原文。
